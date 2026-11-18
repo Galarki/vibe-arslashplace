@@ -43,3 +43,5 @@ next-env.d.ts
 
 # jetbrains
 /.idea/
+# local database
+/data/
