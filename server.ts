@@ -12,9 +12,10 @@
 import { createServer } from "node:http";
 import next from "next";
 import { loadConfig } from "./server/config";
+import { openDatabase } from "./server/db/client";
 import { GameServer } from "./server/realtime/GameServer";
 import { createRealtime } from "./server/realtime/websocket";
-import { MemoryUserStore, MemoryWorldStore } from "./server/stores/memory";
+import { SqliteUserStore, SqliteWorldStore } from "./server/stores/sqlite";
 import { WS_PATH } from "./shared/protocol";
 
 const dev = process.env.NODE_ENV !== "production";
@@ -28,9 +29,12 @@ async function main() {
   await app.prepare();
   const config = loadConfig();
 
+  const database = openDatabase(config.databasePath);
+  console.log(`> Database at ${config.databasePath}`);
+
   const game = new GameServer({
-    users: new MemoryUserStore(),
-    world: new MemoryWorldStore(),
+    users: new SqliteUserStore(database.db),
+    world: new SqliteWorldStore(database.db),
     config: { cooldownMs: config.cooldownMs, maxColumnsPerClient: config.maxColumnsPerClient },
     log,
   });
@@ -54,6 +58,7 @@ async function main() {
     await realtime.close();
     server.close();
     await app.close();
+    database.close();
     process.exit(0);
   };
   process.on("SIGINT", () => void shutdown("SIGINT"));

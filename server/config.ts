@@ -16,6 +16,7 @@ export function loadConfig() {
   return {
     port: int("PORT", 3000),
     hostname: process.env.HOST || "localhost",
+    databasePath: process.env.DATABASE_PATH || "./data/arslashplace.db",
     cooldownMs: int("PLACE_COOLDOWN_MS", 0),
     maxColumnsPerClient: int("MAX_COLUMNS_PER_CLIENT", 1024),
   };
