@@ -1,0 +1,211 @@
+/**
+ * Ties everything together: Engine (3D), ClientWorld (data), ChunkMeshes,
+ * the Ghost, the GameSocket (network) and pointer input.
+ *
+ * The server is authoritative: clicking sends place/delete, and the world only
+ * changes when the server's broadcast comes back (usually a few ms later).
+ *
+ * React reads `game.state` (a Store) for the HUD and calls the public methods.
+ */
+import { voxelToColumn } from "@/shared/chunks";
+import { lonLatToVoxel, voxelToLonLat, type LonLat, type VoxelPos } from "@/shared/coords";
+import { DEFAULT_COLOR, type ColorIndex } from "@/shared/palette";
+import { GameSocket, type SocketStatus } from "@/lib/socket";
+import { Store } from "@/lib/store";
+import { ChunkMeshes } from "./ChunkMeshes";
+import { ColumnTracker } from "./ColumnTracker";
+import { Engine } from "./Engine";
+import { Ghost } from "./Ghost";
+import { pickTarget, type PickMode } from "./picking";
+import { ClientWorld } from "./world/ClientWorld";
+
+/** Columns loaded around the player (radius in columns of 16 voxels). */
+const VIEW_RADIUS = 5;
+/** A press that moves less than this many pixels counts as a click, not a drag. */
+const CLICK_SLOP_PX = 6;
+
+export interface GameState {
+  status: SocketStatus;
+  username: string | null;
+  mode: PickMode;
+  color: ColorIndex;
+  /** Where the camera is looking. */
+  target: { voxel: VoxelPos; lonLat: LonLat };
+  /** Latest server error, shown briefly as a toast. */
+  error: { message: string; at: number } | null;
+  stats: { chunks: number; columns: number; pending: number };
+}
+
+export interface GameOptions {
+  spawn: LonLat;
+  socketUrl: string;
+}
+
+export class Game {
+  readonly state: Store<GameState>;
+
+  readonly #engine: Engine;
+  readonly #world = new ClientWorld();
+  readonly #meshes: ChunkMeshes;
+  readonly #ghost: Ghost;
+  readonly #socket: GameSocket;
+  readonly #columns = new ColumnTracker(VIEW_RADIUS);
+  readonly #canvas: HTMLCanvasElement;
+  readonly #cleanup: (() => void)[] = [];
+
+  /** Last mouse position over the canvas (null for touch / when outside). */
+  #hover: { x: number; y: number } | null = null;
+  #press: { x: number; y: number; id: number } | null = null;
+
+  constructor(canvas: HTMLCanvasElement, { spawn, socketUrl }: GameOptions) {
+    this.#canvas = canvas;
+    const origin = { ...lonLatToVoxel(spawn), y: 0 };
+
+    this.state = new Store<GameState>({
+      status: "connecting",
+      username: null,
+      mode: "place",
+      color: DEFAULT_COLOR,
+      target: { voxel: origin, lonLat: spawn },
+      error: null,
+      stats: { chunks: 0, columns: 0, pending: 0 },
+    });
+
+    this.#engine = new Engine(canvas, origin);
+    this.#meshes = new ChunkMeshes(this.#world, origin);
+    this.#ghost = new Ghost(origin);
+    this.#engine.scene.add(this.#meshes.group, this.#ghost.object);
+    this.#engine.onFrame(() => this.#frame());
+
+    this.#socket = new GameSocket({ url: socketUrl });
+    this.#listen();
+    this.#bindInput();
+    this.#socket.connect();
+  }
+
+  // --- Public API (used by the HUD) ---------------------------------------------
+
+  setMode(mode: PickMode) {
+    this.state.set({ mode });
+  }
+
+  toggleMode() {
+    this.setMode(this.state.get().mode === "place" ? "delete" : "place");
+  }
+
+  setColor(color: ColorIndex) {
+    this.state.set({ color, mode: "place" });
+  }
+
+  claim(username: string) {
+    this.#socket.claim(username);
+  }
+
+  dispose() {
+    this.#cleanup.forEach((fn) => fn());
+    this.#socket.close();
+    this.#meshes.dispose();
+    this.#ghost.dispose();
+    this.#engine.dispose();
+  }
+
+  // --- Network --------------------------------------------------------------------
+
+  #listen() {
+    const s = this.#socket;
+    this.#cleanup.push(
+      s.onStatus((status) => this.state.set({ status })),
+      s.on("welcome", (m) => this.state.set({ username: m.user.username })),
+      s.on("column", (m) => this.#world.loadColumn(m.cx, m.cz, m.voxels)),
+      s.on("voxel", (m) => {
+        if (m.action === "place") this.#world.set(m);
+        else this.#world.remove(m);
+      }),
+      s.on("error", (m) => {
+        // "occupied"/"empty" just mean someone was faster; not worth a toast.
+        if (m.code === "occupied" || m.code === "empty") return;
+        this.state.set({ error: { message: m.message, at: Date.now() } });
+      }),
+    );
+  }
+
+  // --- Per frame --------------------------------------------------------------------
+
+  #frame() {
+    // Load/unload columns as the camera target moves.
+    const target = this.#engine.targetVoxel();
+    const change = this.#columns.update(voxelToColumn(target));
+    if (change) {
+      for (const c of change.remove) this.#world.unloadColumn(c.cx, c.cz);
+      this.#socket.unsubscribe(change.remove);
+      this.#socket.subscribe(change.add);
+      this.state.set({ target: { voxel: target, lonLat: voxelToLonLat(target) } });
+    }
+
+    const { remaining } = this.#meshes.update();
+    this.#engine.setPickTargets(this.#meshes.meshes);
+
+    // Re-aim the ghost every frame: the world under the cursor may have changed.
+    this.#ghost.show(this.#hover ? this.#pick(this.#hover.x, this.#hover.y) : null, this.state.get().mode, this.state.get().color);
+
+    const stats = this.state.get().stats;
+    if (stats.chunks !== this.#meshes.count || stats.pending !== remaining || stats.columns !== this.#columns.loadedCount) {
+      this.state.set({ stats: { chunks: this.#meshes.count, pending: remaining, columns: this.#columns.loadedCount } });
+    }
+  }
+
+  #pick(clientX: number, clientY: number): VoxelPos | null {
+    const hit = this.#engine.raycast(clientX, clientY);
+    if (!hit) return null;
+    return pickTarget(this.state.get().mode, hit.point, hit.normal, this.#engine.origin);
+  }
+
+  // --- Input ------------------------------------------------------------------------
+
+  #bindInput() {
+    const c = this.#canvas;
+
+    const onMove = (e: PointerEvent) => {
+      this.#hover = e.pointerType === "mouse" ? { x: e.clientX, y: e.clientY } : null;
+    };
+    const onLeave = () => (this.#hover = null);
+    const onDown = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      this.#press = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    };
+    const onUp = (e: PointerEvent) => {
+      const press = this.#press;
+      this.#press = null;
+      if (!press || press.id !== e.pointerId || e.button !== 0) return;
+      // Dragging pans the camera; only a (nearly) stationary press is a click.
+      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > CLICK_SLOP_PX) return;
+      this.#act(e.clientX, e.clientY);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement) return;
+      if (e.code === "KeyX") this.toggleMode();
+    };
+
+    c.addEventListener("pointermove", onMove);
+    c.addEventListener("pointerleave", onLeave);
+    c.addEventListener("pointerdown", onDown);
+    c.addEventListener("pointerup", onUp);
+    window.addEventListener("keydown", onKey);
+    this.#cleanup.push(() => {
+      c.removeEventListener("pointermove", onMove);
+      c.removeEventListener("pointerleave", onLeave);
+      c.removeEventListener("pointerdown", onDown);
+      c.removeEventListener("pointerup", onUp);
+      window.removeEventListener("keydown", onKey);
+    });
+  }
+
+  #act(clientX: number, clientY: number) {
+    if (this.state.get().status !== "ready") return;
+    const target = this.#pick(clientX, clientY);
+    if (!target) return;
+    const { mode, color } = this.state.get();
+    if (mode === "place") this.#socket.place(target, color);
+    else this.#socket.delete(target);
+  }
+}
