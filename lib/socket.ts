@@ -115,8 +115,16 @@ export class GameSocket {
   close() {
     this.#closedByUser = true;
     if (this.#retryTimer) clearTimeout(this.#retryTimer);
-    this.#ws?.close(1000, "Client closed");
+    const ws = this.#ws;
     this.#ws = null;
+    if (!ws) return;
+    // Closing a socket that is still connecting logs a browser warning (this
+    // happens on every React dev-mode double mount), so close it once open.
+    if (ws.readyState === WebSocket.CONNECTING) {
+      ws.addEventListener("open", () => ws.close(1000, "Client closed"));
+    } else {
+      ws.close(1000, "Client closed");
+    }
   }
 
   /** Forget the stored identity (e.g. to pick another username). */
@@ -131,6 +139,7 @@ export class GameSocket {
     this.#ws = ws;
 
     ws.addEventListener("open", () => {
+      if (this.#ws !== ws) return; // closed or replaced while connecting
       this.#attempt = 0;
       const token = this.#storage.get();
       if (token) {
@@ -142,6 +151,7 @@ export class GameSocket {
     });
 
     ws.addEventListener("message", (event) => {
+      if (this.#ws !== ws) return;
       let message: ServerMessage;
       try {
         message = JSON.parse(String(event.data));
