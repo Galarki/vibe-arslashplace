@@ -35,7 +35,13 @@ export class ChunkMeshes {
    * next one, so loading many columns at once doesn't freeze the page.
    */
   update(budget = 8): { remaining: number } {
-    for (const key of this.world.takeDirty()) this.#pending.add(key);
+    for (const key of this.world.takeDirty()) {
+      // Most dirty keys are empty chunk slots next to loaded columns. With no
+      // data and no mesh there's nothing to do, so skip them right away
+      // instead of letting them eat the per-frame budget.
+      if (!this.world.chunk(key) && !this.#meshes.has(key)) continue;
+      this.#pending.add(key);
+    }
     let done = 0;
     for (const key of this.#pending) {
       if (done++ >= budget) break;
