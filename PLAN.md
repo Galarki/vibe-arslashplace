@@ -1,0 +1,153 @@
+# ARslashplace — Project Plan
+
+A shared, real-time, **global 3D voxel canvas** (think r/place, but with cubes) tied to real-world coordinates.
+
+- Play in the browser in a 3D world (no AR required).
+- See the world top-down on a 2D map (OpenLayers), with voxels overlaid on real geography.
+- Step into **AR** on a phone (WebXR) and see/place voxels where they are in the real world.
+- Everything is live: placements, deletions and other players are synced over WebSockets.
+- Installable as a **PWA**; heavy computation runs in **Web Workers**.
+
+This is a rebuild of the original school project ([Galarki/ARslashplace](https://github.com/Galarki/ARslashplace))
+on Next.js, keeping its core ideas (voxel engine/renderer split, ghost-cube placement, player avatars with
+name labels, place/delete mode, colour picker, WebXR hit-test) and fixing the parts that would not scale
+(one mesh per voxel, in-memory state, broadcast-to-everyone, no persistence).
+
+---
+
+## 1. Tech stack & key decisions
+
+| Area | Choice | Why |
+|---|---|---|
+| Framework | **Next.js 16 (App Router)**, React 19, TypeScript, Tailwind 4 | Already scaffolded. React handles UI/HUD only; the 3D engine lives outside React. |
+| Realtime | **Plain `ws`** on a **custom Next server** (`server.ts`) | You already know `ws`. Socket.IO's main extras (rooms, auto-reconnect, long-polling fallback) are either easy to write ourselves (chunk "rooms" = a `Map<chunkKey, Set<socket>>`, ~30 lines reconnect helper) or unnecessary (every target browser has WebSockets). Fewer layers = easier to understand. |
+| Protocol | Shared TypeScript message types + **zod** validation on the server | One source of truth for client and server; never trust client input. |
+| Database | **SQLite** (`better-sqlite3`) + **Drizzle ORM** | Single file on the VPS, zero ops, fast for this workload. Drizzle gives typed schema + migrations and can switch to Postgres later without rewriting queries. |
+| Identity | **Username + random device token** (no passwords) | First visit claims a username and receives a secret token (stored in `localStorage`, hashed in the DB). Nobody can impersonate your name, and there are no passwords to leak. |
+| 3D | **Plain Three.js** in an imperative engine (ported from the original classes) | Chunk meshes built in workers and swapped in imperatively; react-three-fiber would add abstraction without much gain here. |
+| 2D map | **OpenLayers** + OSM tiles | Native EPSG:3857 (Web Mercator), which we also use as our world grid (see §2). |
+| AR | **WebXR `immersive-ar`** with `hit-test`, `local-floor`, `dom-overlay` | Supported by Chrome on Android (target: Samsung S26 Ultra). |
+| Workers | Web Worker for **chunk meshing** (+ minimap tile rasterising); Service Worker for **PWA** | Meshing is the main CPU cost; moving it off the main thread keeps the frame rate smooth. |
+| PWA | `app/manifest.ts` + hand-written `public/sw.js` (per Next 16 PWA guide) | Small and understandable. Can move to Serwist later if precaching gets complex. |
+| Tests | **Vitest** for pure logic (coordinates, chunking, meshing, protocol) | The math is where bugs hide; it's easy to test without a browser. |
+| Hosting | **Your VPS**: Node process (pm2 or Docker) behind **Caddy** (automatic HTTPS) | Vercel cannot hold long-lived WebSocket connections. One process serves both Next and `ws`. WebXR requires HTTPS, which Caddy gives for free. |
+| Package manager | npm (lockfile already present) | Easy to switch to pnpm if you prefer. |
+
+### Custom server notes (Next 16 specifics)
+- `server.ts` creates one `http.Server`, hands normal requests to `app.getRequestHandler()`, and handles
+  `upgrade` events: path `/ws` → our `WebSocketServer({ noServer: true })`, **everything else → Next's
+  upgrade handler** (otherwise dev HMR breaks).
+- `server.ts` is *not* compiled by Next. Dev runs it with `tsx watch`, production runs the compiled output.
+- Custom server is incompatible with `output: 'standalone'`, so the deploy is a normal `next build` + `node`.
+
+---
+
+## 2. World model
+
+### Coordinates
+- **Grid = Web Mercator (EPSG:3857)**, 1 voxel = 1 Mercator unit:
+  - `voxelX = floor(mercX)`, `voxelZ = floor(-mercY)` (Three.js +Z points south), `voxelY` = height layer.
+  - Height range `0 … 255` (configurable).
+  - Integers fit in 32 bits (max ≈ ±20,037,508).
+- Same grid everywhere, and it lines up directly with OpenLayers.
+- Trade-off: a Mercator unit is `cos(latitude)` real metres, so a voxel is about 0.62 m in the Netherlands.
+  The browser world doesn't care. In AR we scale cubes by `cos(lat)` so they line up with the ground.
+- **Floating origin:** Three.js uses float32 on the GPU, which jitters at ~10⁷ coordinates. The renderer
+  keeps a local origin near the camera and positions chunks relative to it, re-basing when the camera moves far.
+
+### Chunks
+- Chunk = **16×16×16** voxels, key `cx,cy,cz`.
+- **Server:** clients subscribe to the chunks inside their view distance. The server sends a chunk snapshot
+  on subscribe and broadcasts changes **only to that chunk's subscribers**.
+- **Client:** one mesh per chunk (not one per voxel), built in a Web Worker with face culling (greedy
+  meshing later if needed). Results are sent back as transferable `ArrayBuffer`s. Chunks beyond the view
+  distance are unloaded.
+- Raycasting hits chunk meshes. The voxel is found from hit point ± ½·normal (place = outside, delete = inside).
+
+### Colours
+- A fixed **palette** (e.g. 16 colours), stored as a small integer index. This keeps payloads tiny, makes
+  validation trivial, and lets materials be shared.
+
+---
+
+## 3. Data model (SQLite / Drizzle)
+
+```
+users        id, username (unique, case-insensitive), token_hash, created_at, last_seen_at
+voxels       x, y, z (PK), color, user_id → users, placed_at        -- current world state
+             index on (cx, cy, cz) generated columns for chunk queries
+voxel_events id, action ('place'|'delete'), x, y, z, color, user_id, created_at   -- full history ("who placed what")
+```
+
+The cooldown is enforced server-side per user. `PLACE_COOLDOWN_MS` defaults to `0` (off) and is set in `.env`.
+
+---
+
+## 4. WebSocket protocol (draft)
+
+Client → server: `hello {token?, username?}`, `subscribe {chunks[]}`, `unsubscribe {chunks[]}`,
+`place {x,y,z,color}`, `delete {x,y,z}`, `pose {position, rotation}` (throttled, only when moved).
+
+Server → client: `welcome {user, token?}`, `error {code, message}`, `chunk {key, voxels}`,
+`voxel {action, x,y,z,color?, by}`, `cooldown {until}`, `player:join|pose|leave` (only for players near you).
+
+All messages are JSON to start, validated with zod. Binary chunk snapshots can be added later if bandwidth matters.
+
+---
+
+## 5. Project structure (target)
+
+```
+server.ts                 custom Next + ws server
+server/                   ws handlers, rooms/subscriptions, db access, cooldown
+  db/schema.ts            drizzle schema + migrations/
+shared/                   code used by both client and server (no DOM, no Node APIs)
+  coords.ts chunks.ts palette.ts protocol.ts
+app/                      Next routes: / (play), /map, layout, manifest.ts
+components/               React UI: HUD, palette, username dialog, mode toggle, minimap
+engine/                   Three.js engine (ported/re-architected from original)
+  World.ts ChunkRenderer.ts Ghost.ts Controls.ts PlayerAvatars.ts xr/ARSession.ts
+workers/                  mesher.worker.ts, minimap.worker.ts
+lib/socket.ts             reconnecting typed WebSocket client
+public/sw.js, icons/
+```
+
+---
+
+## 6. Phases
+
+Each phase lives on its own **feature branch** with small atomic commits. I stop at the end of every phase
+so you can review, try it, and merge before the next one starts.
+
+| # | Branch | Goal | Done when |
+|---|---|---|---|
+| 0 | `docs/project-plan` | This plan, `.gitignore` cleanup | Plan reviewed & merged |
+| 1 | `feature/shared-core` | Coordinates, chunk math, palette, protocol types + Vitest | Tests green; conversions geo ↔ voxel ↔ chunk verified |
+| 2 | `feature/ws-server` | `server.ts` (Next + ws on `/ws`, HMR passthrough), hello/username claim, in-memory world, chunk subscriptions | Two browser tabs exchange voxel events via the server |
+| 3 | `feature/persistence` | Drizzle + SQLite schema, migrations, users/tokens, voxels + event log | World and usernames survive a server restart |
+| 4 | `feature/3d-world` | Three.js scene in a client component, fly/orbit controls, chunk renderer (main thread first), ghost cube, place/delete, palette HUD | Playable single-player-feel world backed by the server |
+| 5 | `feature/chunk-streaming` | Mesher Web Worker, view-distance subscribe/unload, floating origin | Smooth FPS while flying across many chunks |
+| 6 | `feature/presence` | Player avatars + name labels, throttled pose sync, nearby-only | See other players move in real time |
+| 7 | `feature/map` | `/map` (or side panel) with OpenLayers: OSM base, voxel overlay (worker-rasterised tiles), player markers, click-to-teleport, "go to my location" | Map and 3D world show the same place |
+| 8 | `feature/ar` | WebXR AR session: GPS + compass anchoring, hit-test reticle, place/delete in AR, dom-overlay HUD, non-AR fallback | Place a voxel in AR on the S26 and see it appear in the browser |
+| 9 | `feature/pwa` | Manifest, icons, service worker (app-shell cache, offline page), install prompt | Lighthouse PWA checks pass; installable on Android |
+| 10 | `feature/hardening` | Cooldown, rate limiting, input validation, reconnect + resync, error/offline UI | Abuse cases rejected cleanly |
+| 11 | `feature/deploy-docs` | Production build script, pm2/Docker, Caddy config, README (setup + usage) | Running on the VPS over HTTPS |
+
+### Testing on the phone during development
+WebXR needs a secure context. Easiest: **USB + `chrome://inspect` port forwarding** (`localhost:3000` on
+the phone counts as secure). Alternatives: a Cloudflare tunnel, or deploying to the VPS.
+
+---
+
+## 7. Known risks / honest limitations
+- **AR alignment is approximate.** Phone GPS is accurate to ~3–10 m and compass heading drifts, so
+  geo-anchored voxels will be roughly in place, not centimetre-accurate. Phase 8 starts with "anchor the
+  world at my GPS position + heading" and can add a manual nudge/rotate calibration.
+- **Mercator voxel size varies with latitude** (see §2). This is acceptable for a global canvas.
+- **SQLite = single server process.** That's fine for this scale. Drizzle keeps the door to Postgres open.
+
+## 8. Nice-to-haves (not scheduled)
+Greedy meshing, binary chunk protocol, undo-last-placement, per-voxel "who placed this" tooltip, a
+changelog RSS feed (as in the original), timelapse replay from `voxel_events`, Postgres + Redis pub/sub
+for multi-instance scaling.
