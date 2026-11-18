@@ -121,20 +121,20 @@ public/sw.js, icons/
 Each phase lives on its own **feature branch** with small atomic commits. I stop at the end of every phase
 so you can review, try it, and merge before the next one starts.
 
-| # | Branch | Goal | Done when |
-|---|---|---|---|
-| 0 | `docs/project-plan` | This plan, `.gitignore` cleanup | Plan reviewed & merged |
-| 1 | `feature/shared-core` | Coordinates, chunk math, palette, protocol types + Vitest | Tests green; conversions geo ↔ voxel ↔ chunk verified |
-| 2 | `feature/ws-server` | `server.ts` (Next + ws on `/ws`, HMR passthrough), hello/username claim, in-memory world, chunk subscriptions | Two browser tabs exchange voxel events via the server |
-| 3 | `feature/persistence` | Drizzle + SQLite schema, migrations, users/tokens, voxels + event log | World and usernames survive a server restart |
-| 4 | `feature/3d-world` | Three.js scene in a client component, fly/orbit controls, chunk renderer (main thread first), ghost cube, place/delete, palette HUD | Playable single-player-feel world backed by the server |
-| 5 | `feature/chunk-streaming` | Mesher Web Worker, view-distance subscribe/unload, floating origin | Smooth FPS while flying across many chunks |
-| 6 | `feature/presence` | Player avatars + name labels, throttled pose sync, nearby-only | See other players move in real time |
-| 7 | `feature/map` | `/map` (or side panel) with OpenLayers: OSM base, voxel overlay (worker-rasterised tiles), player markers, click-to-teleport, "go to my location" | Map and 3D world show the same place |
-| 8 | `feature/ar` | WebXR AR session: GPS + compass anchoring, hit-test reticle, place/delete in AR, dom-overlay HUD, non-AR fallback | Place a voxel in AR on the S26 and see it appear in the browser |
-| 9 | `feature/pwa` | Manifest, icons, service worker (app-shell cache, offline page), install prompt | Lighthouse PWA checks pass; installable on Android |
-| 10 | `feature/hardening` | Cooldown, rate limiting, input validation, reconnect + resync, error/offline UI | Abuse cases rejected cleanly |
-| 11 | `feature/deploy-docs` | Production build script, pm2/Docker, Caddy config, README (setup + usage) | Running on the VPS over HTTPS |
+| # | Status | Branch | Goal | Done when |
+|---|---|---|---|---|
+| 0 | ✅ Done | `docs/project-plan` | This plan, `.gitignore` cleanup | Plan reviewed & merged |
+| 1 | ✅ Done | `feature/shared-core` | Coordinates, chunk math, palette, protocol types + Vitest | Tests green; conversions geo ↔ voxel ↔ chunk verified |
+| 2 | ✅ Done | `feature/ws-server` | `server.ts` (Next + ws on `/ws`, HMR passthrough), hello/username claim, in-memory world, chunk subscriptions | Two browser tabs exchange voxel events via the server |
+| 3 | ✅ Done | `feature/persistence` | Drizzle + SQLite schema, migrations, users/tokens, voxels + event log | World and usernames survive a server restart |
+| 4 | | `feature/3d-world` | Three.js scene in a client component, fly/orbit controls, chunk renderer (main thread first), ghost cube, place/delete, palette HUD | Playable single-player-feel world backed by the server |
+| 5 | | `feature/chunk-streaming` | Mesher Web Worker, view-distance subscribe/unload, floating origin | Smooth FPS while flying across many chunks |
+| 6 | | `feature/presence` | Player avatars + name labels, throttled pose sync, nearby-only | See other players move in real time |
+| 7 | | `feature/map` | `/map` (or side panel) with OpenLayers: OSM base, voxel overlay (worker-rasterised tiles), player markers, click-to-teleport, "go to my location" | Map and 3D world show the same place |
+| 8 | | `feature/ar` | WebXR AR session: GPS + compass anchoring, hit-test reticle, place/delete in AR, dom-overlay HUD, non-AR fallback | Place a voxel in AR on the S26 and see it appear in the browser |
+| 9 | | `feature/pwa` | Manifest, icons, service worker (app-shell cache, offline page), install prompt | Lighthouse PWA checks pass; installable on Android |
+| 10 | | `feature/hardening` | Cooldown, rate limiting, input validation, reconnect + resync, error/offline UI | Abuse cases rejected cleanly |
+| 11 | | `feature/deploy-docs` | Production build script, pm2/Docker, Caddy config, README (setup + usage) | Running on the VPS over HTTPS |
 
 ### Testing on the phone during development
 WebXR needs a secure context. Easiest: **USB + `chrome://inspect` port forwarding** (`localhost:3000` on
