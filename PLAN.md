@@ -57,8 +57,10 @@ name labels, place/delete mode, colour picker, WebXR hit-test) and fixing the pa
 
 ### Chunks
 - Chunk = **16×16×16** voxels, key `cx,cy,cz`.
-- **Server:** clients subscribe to the chunks inside their view distance. The server sends a chunk snapshot
-  on subscribe and broadcasts changes **only to that chunk's subscribers**.
+- **Server:** clients subscribe to the chunk **columns** (all 16 chunks stacked at one `cx,cz`) inside their
+  view distance. The world is only 16 chunks tall and mostly empty, so whole columns are simpler than single
+  chunks. The server sends the column's non-empty chunks on subscribe and broadcasts changes **only to that
+  column's subscribers**.
 - **Client:** one mesh per chunk (not one per voxel), built in a Web Worker with face culling (greedy
   meshing later if needed). Results are sent back as transferable `ArrayBuffer`s. Chunks beyond the view
   distance are unloaded.
@@ -85,7 +87,7 @@ The cooldown is enforced server-side per user. `PLACE_COOLDOWN_MS` defaults to `
 
 ## 4. WebSocket protocol (draft)
 
-Client → server: `hello {token?, username?}`, `subscribe {chunks[]}`, `unsubscribe {chunks[]}`,
+Client → server: `hello {token?, username?}`, `subscribe {columns[]}`, `unsubscribe {columns[]}`,
 `place {x,y,z,color}`, `delete {x,y,z}`, `pose {position, rotation}` (throttled, only when moved).
 
 Server → client: `welcome {user, token?}`, `error {code, message}`, `chunk {key, voxels}`,
