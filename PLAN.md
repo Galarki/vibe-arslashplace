@@ -127,7 +127,7 @@ so you can review, try it, and merge before the next one starts.
 | 1 | ✅ Done | `feature/shared-core` | Coordinates, chunk math, palette, protocol types + Vitest | Tests green; conversions geo ↔ voxel ↔ chunk verified |
 | 2 | ✅ Done | `feature/ws-server` | `server.ts` (Next + ws on `/ws`, HMR passthrough), hello/username claim, in-memory world, chunk subscriptions | Two browser tabs exchange voxel events via the server |
 | 3 | ✅ Done | `feature/persistence` | Drizzle + SQLite schema, migrations, users/tokens, voxels + event log | World and usernames survive a server restart |
-| 4 | | `feature/3d-world` | Three.js scene in a client component, fly/orbit controls, chunk renderer (main thread first), ghost cube, place/delete, palette HUD | Playable single-player-feel world backed by the server |
+| 4 | ✅ Done | `feature/3d-world` | Three.js scene in a client component, fly/orbit controls, chunk renderer (main thread first), ghost cube, place/delete, palette HUD | Playable single-player-feel world backed by the server |
 | 5 | | `feature/chunk-streaming` | Mesher Web Worker, view-distance subscribe/unload, floating origin | Smooth FPS while flying across many chunks |
 | 6 | | `feature/presence` | Player avatars + name labels, throttled pose sync, nearby-only | See other players move in real time |
 | 7 | | `feature/map` | `/map` (or side panel) with OpenLayers: OSM base, voxel overlay (worker-rasterised tiles), player markers, click-to-teleport, "go to my location" | Map and 3D world show the same place |
