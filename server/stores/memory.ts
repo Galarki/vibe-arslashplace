@@ -46,7 +46,8 @@ export class MemoryWorldStore implements WorldStore {
     return column;
   }
 
-  async place(voxel: VoxelData) {
+  // userId is accepted to match WorldStore; the memory store doesn't record history.
+  async place(voxel: VoxelData, _userId: number) {
     const column = this.#column(voxel, true);
     const key = voxelKey(voxel);
     if (column.has(key)) return "occupied" as const;
@@ -54,7 +55,7 @@ export class MemoryWorldStore implements WorldStore {
     return "ok" as const;
   }
 
-  async remove(pos: VoxelPos) {
+  async remove(pos: VoxelPos, _userId: number) {
     const column = this.#column(pos, false);
     if (!column?.delete(voxelKey(pos))) return "empty" as const;
     if (column.size === 0) this.#columns.delete(columnKey(voxelToColumn(pos)));
