@@ -301,6 +301,7 @@ export class Engine {
 
   /** Nearest voxel face (or, with `ground`, ground plane) hit along a ray through `ndc`. */
   #cast(ndc: THREE.Vector2, ground: boolean): RayHit | null {
+    this.world.updateMatrixWorld(); // the AR anchor may have moved it this frame
     this.#raycaster.setFromCamera(ndc, this.camera);
     const ray = this.#raycaster.ray;
 
