@@ -28,8 +28,8 @@ import {
   xrHeading,
   yawFromHeadings,
   type Anchor,
-  type Vec3,
 } from "./anchor";
+import type { SurfaceHit } from "./aim";
 import { betterFix, fixReady, watchGps, watchOrientation, type GpsFix, type OrientationSample } from "./sensors";
 
 /** What the HUD shows about the session. */
@@ -51,12 +51,6 @@ export interface ARHandlers {
   onStatus(status: ARStatus): void;
   /** The session is over (Exit button, back gesture, or an error). */
   onEnd(): void;
-}
-
-/** A real surface under the screen centre, in XR metres. */
-export interface SurfaceHit {
-  point: Vec3;
-  distance: number;
 }
 
 /** Elements matching this inside the overlay are UI: tapping them must not place voxels. */

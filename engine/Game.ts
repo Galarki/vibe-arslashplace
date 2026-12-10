@@ -26,7 +26,8 @@ import { PlayerAvatars } from "./PlayerAvatars";
 import { cameraPose, PoseThrottle } from "./pose";
 import { ClientWorld } from "./world/ClientWorld";
 import { createMesher, type Mesher } from "./world/MeshWorkers";
-import { surfaceTarget, worldTransform, type Anchor } from "./xr/anchor";
+import { arTarget } from "./xr/aim";
+import { worldTransform, type Anchor } from "./xr/anchor";
 import { ARSession, type ARStatus } from "./xr/ARSession";
 import { requestLocation, watchLocationPermission, type LocationPermission } from "./xr/sensors";
 
@@ -388,24 +389,15 @@ export class Game {
   // --- AR ---------------------------------------------------------------------------
 
   /**
-   * What the AR crosshair (screen centre) points at. A voxel in front of the
-   * real surface wins: place against its face or delete it, as on desktop.
-   * Otherwise a real surface: place in the cell there (nothing to delete).
+   * What the AR crosshair (screen centre) points at (see xr/aim.ts), and the
+   * hint to show when it points at nothing useful.
    */
   #aimAR(frame: XRFrame): VoxelPos | null {
     const ar = this.#ar!;
     const surface = ar.update(frame);
     const anchor = ar.anchor;
     const mode = this.state.get().mode;
-    let target: VoxelPos | null = null;
-    if (anchor) {
-      const voxel = this.#engine.raycastCenter();
-      if (voxel && (!surface || voxel.distance <= surface.distance)) {
-        target = pickTarget(mode, voxel.point, voxel.normal, this.#engine.origin);
-      } else if (surface && mode === "place") {
-        target = surfaceTarget(anchor, surface.point);
-      }
-    }
+    const target = anchor && arTarget(mode, anchor, this.#engine.origin, this.#engine.raycastCenter(), surface);
     this.#arTarget = target;
 
     const aimHint = mode === "place" ? "Point at the floor" : "Point at a voxel";
