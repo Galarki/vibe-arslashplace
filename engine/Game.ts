@@ -22,6 +22,8 @@ import { createMesher, type Mesher } from "./world/MeshWorkers";
 
 /** Columns loaded around the player (radius in columns of 16 voxels). */
 const VIEW_RADIUS = 5;
+/** Columns are dropped only once they're this far away (see ColumnTracker). */
+const UNLOAD_RADIUS = VIEW_RADIUS + 1;
 /** A press that moves less than this many pixels counts as a click, not a drag. */
 const CLICK_SLOP_PX = 6;
 
@@ -51,7 +53,7 @@ export class Game {
   readonly #meshes: ChunkMeshes;
   readonly #ghost: Ghost;
   readonly #socket: GameSocket;
-  readonly #columns = new ColumnTracker(VIEW_RADIUS);
+  readonly #columns = new ColumnTracker(VIEW_RADIUS, UNLOAD_RADIUS);
   readonly #canvas: HTMLCanvasElement;
   readonly #cleanup: (() => void)[] = [];
 
@@ -120,8 +122,14 @@ export class Game {
     this.#cleanup.push(
       s.onStatus((status) => this.state.set({ status })),
       s.on("welcome", (m) => this.state.set({ username: m.user.username })),
-      s.on("column", (m) => this.#world.loadColumn(m.cx, m.cz, m.voxels)),
+      // Columns and voxels we no longer want can still arrive: the server may
+      // have sent them before it saw our unsubscribe, and it always echoes our
+      // own edits. Storing those would leak chunks nobody unloads.
+      s.on("column", (m) => {
+        if (this.#columns.has(m)) this.#world.loadColumn(m.cx, m.cz, m.voxels);
+      }),
       s.on("voxel", (m) => {
+        if (!this.#columns.has(voxelToColumn(m))) return;
         if (m.action === "place") this.#world.set(m);
         else this.#world.remove(m);
       }),
