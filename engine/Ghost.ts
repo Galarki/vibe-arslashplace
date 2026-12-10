@@ -14,7 +14,10 @@ export class Ghost {
   readonly #fill: THREE.Mesh<THREE.BoxGeometry, THREE.MeshBasicMaterial>;
   readonly #edges: THREE.LineSegments<THREE.EdgesGeometry, THREE.LineBasicMaterial>;
 
-  constructor(private readonly origin: VoxelPos) {
+  #origin: VoxelPos;
+
+  constructor(origin: VoxelPos) {
+    this.#origin = { ...origin };
     // Slightly larger than a voxel so it doesn't z-fight with the one it covers.
     const box = new THREE.BoxGeometry(1.02, 1.02, 1.02).translate(0.5, 0.5, 0.5);
     this.#fill = new THREE.Mesh(
@@ -24,6 +27,11 @@ export class Ghost {
     this.#edges = new THREE.LineSegments(new THREE.EdgesGeometry(box), new THREE.LineBasicMaterial());
     this.object.add(this.#fill, this.#edges);
     this.object.visible = false;
+  }
+
+  /** The render origin moved (see Engine.ts); positions are relative to it. */
+  setOrigin(origin: VoxelPos) {
+    this.#origin = { ...origin };
   }
 
   /** Shows the ghost at a world voxel position, or hides it with null. */
@@ -36,7 +44,7 @@ export class Ghost {
     this.#fill.material.color.set(hex);
     this.#edges.material.color.set(mode === "delete" ? DELETE_COLOR : 0xffffff);
     // The box spans -0.01..1.01, so it's centred on the cell at its integer corner.
-    this.object.position.set(pos.x - this.origin.x, pos.y - this.origin.y, pos.z - this.origin.z);
+    this.object.position.set(pos.x - this.#origin.x, pos.y - this.#origin.y, pos.z - this.#origin.z);
     this.object.visible = true;
   }
 

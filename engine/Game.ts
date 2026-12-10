@@ -81,6 +81,10 @@ export class Game {
     this.#ghost = new Ghost(origin);
     this.#engine.scene.add(this.#meshes.group, this.#ghost.object);
     this.#engine.onFrame(() => this.#frame());
+    this.#engine.onRebase((o) => {
+      this.#meshes.setOrigin(o);
+      this.#ghost.setOrigin(o);
+    });
 
     this.#socket = new GameSocket({ url: socketUrl });
     this.#listen();
