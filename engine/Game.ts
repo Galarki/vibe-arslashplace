@@ -8,6 +8,7 @@
  * React reads `game.state` (a Store) for the HUD and calls the public methods.
  */
 import { voxelToColumn } from "@/shared/chunks";
+import { CHUNK_SIZE } from "@/shared/world";
 import { lonLatToVoxel, voxelToLonLat, type LonLat, type VoxelPos } from "@/shared/coords";
 import { DEFAULT_COLOR, type ColorIndex } from "@/shared/palette";
 import { GameSocket, type SocketStatus } from "@/lib/socket";
@@ -76,6 +77,7 @@ export class Game {
     });
 
     this.#engine = new Engine(canvas, origin);
+    this.#engine.setViewRange(VIEW_RADIUS * CHUNK_SIZE);
     this.#mesher = createMesher();
     this.#meshes = new ChunkMeshes(this.#world, this.#mesher, origin);
     this.#ghost = new Ghost(origin);

@@ -45,6 +45,7 @@ export class Engine {
   #onFrame: ((dt: number) => void) | null = null;
   #onRebase: ((origin: VoxelPos) => void) | null = null;
   #origin: VoxelPos;
+  #viewRange = 80;
 
   constructor(canvas: HTMLCanvasElement, origin: VoxelPos) {
     this.#canvas = canvas;
@@ -54,7 +55,7 @@ export class Engine {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 
     this.scene.background = new THREE.Color(SKY);
-    this.scene.fog = new THREE.Fog(SKY, 60, 120);
+    this.scene.fog = new THREE.Fog(SKY, 40, 80); // adjusted every frame, see #updateFog
 
     this.camera = new THREE.PerspectiveCamera(60, 1, 0.1, 500);
     this.camera.position.set(12, 14, 18);
@@ -105,6 +106,15 @@ export class Engine {
   /** World voxel that scene position (0,0,0) stands for. */
   get origin(): VoxelPos {
     return { ...this.#origin };
+  }
+
+  /**
+   * How far around the camera target the world is loaded, in voxels. The fog
+   * is fitted to it so the edge of the loaded area fades out instead of
+   * ending abruptly.
+   */
+  setViewRange(voxels: number) {
+    this.#viewRange = voxels;
   }
 
   /** Objects that raycasts should hit (in addition to the ground). */
@@ -165,6 +175,7 @@ export class Engine {
     this.#moveWithKeys(dt);
     this.controls.update(dt);
     this.#rebaseIfFar();
+    this.#updateFog();
 
     // Keep ground and grid under the camera target (grid snapped to voxels).
     const t = this.controls.target;
@@ -186,6 +197,17 @@ export class Engine {
     this.controls.target.sub(delta);
     this.#origin = { x: this.#origin.x + shift.x, y: this.#origin.y, z: this.#origin.z + shift.z };
     this.#onRebase?.(this.origin);
+  }
+
+  /**
+   * Fog ends a bit before the edge of the loaded area. Seen from the camera,
+   * that edge is about hypot(camera distance, view range) away.
+   */
+  #updateFog() {
+    const fog = this.scene.fog as THREE.Fog;
+    const distance = this.camera.position.distanceTo(this.controls.target);
+    fog.far = Math.hypot(distance, this.#viewRange) * 0.95;
+    fog.near = fog.far * 0.55;
   }
 
   /** WASD / arrow keys move horizontally in the direction the camera faces. */
