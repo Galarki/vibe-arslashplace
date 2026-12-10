@@ -1,13 +1,20 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PALETTE } from "@/shared/palette";
 import { USERNAME_MAX, USERNAME_MIN, USERNAME_PATTERN } from "@/shared/protocol";
-import type { Game } from "@/engine/Game";
+import type { ARState, Game } from "@/engine/Game";
 import { useStore } from "@/lib/store";
 import { mapUrl } from "@/lib/map/links";
 
-const panel = "pointer-events-auto rounded-xl bg-zinc-900/75 text-zinc-50 shadow-lg backdrop-blur";
+const surface = "rounded-xl bg-zinc-900/75 text-zinc-50 shadow-lg backdrop-blur";
+const panel = `pointer-events-auto ${surface}`;
+const button = "rounded-lg px-3 py-1.5 font-medium hover:bg-white/10 active:bg-white/20";
+/**
+ * In AR, taps on elements with this attribute are HUD taps, not "place a
+ * voxel here" taps (see AR_UI_SELECTOR in engine/xr/ARSession.ts).
+ */
+const arUi = { "data-ar-ui": true };
 
 const STATUS_LABEL: Record<string, string> = {
   connecting: "Connecting…",
@@ -19,7 +26,9 @@ const STATUS_LABEL: Record<string, string> = {
 
 export default function Hud({ game }: { game: Game }) {
   const state = useStore(game.state);
-  const { status, username, mode, color, target, error, stats, players } = state;
+  const { status, username, mode, color, target, error, stats, players, ar } = state;
+  // In AR this element is shown on top of the camera image (WebXR DOM overlay).
+  const rootRef = useRef<HTMLDivElement>(null);
 
   // Hide the error toast after a few seconds.
   useEffect(() => {
@@ -29,10 +38,13 @@ export default function Hud({ game }: { game: Game }) {
   }, [error, game]);
 
   return (
-    <div className="pointer-events-none absolute inset-0 flex flex-col justify-between p-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] text-sm">
+    <div
+      ref={rootRef}
+      className="pointer-events-none absolute inset-0 flex flex-col justify-between p-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] text-sm"
+    >
       {/* Top: status and position */}
       <div className="flex items-start justify-between gap-2">
-        <div className={`${panel} px-3 py-2`}>
+        <div className={`${panel} px-3 py-2`} {...arUi}>
           <div className="flex items-center gap-2 font-semibold">
             <span
               className={`h-2 w-2 rounded-full ${status === "ready" ? "bg-emerald-400" : "animate-pulse bg-amber-400"}`}
@@ -47,30 +59,65 @@ export default function Hud({ game }: { game: Game }) {
               {players} {players === 1 ? "player" : "players"} nearby
             </div>
           )}
+          {ar.active && <ArReadout ar={ar} />}
         </div>
-        <div className="flex items-start gap-2">
-          <div className={`${panel} hidden px-3 py-2 font-mono text-xs text-zinc-300 sm:block`}>
-            {stats.fps} fps · {stats.columns} columns · {stats.chunks} chunks
-            {stats.pending > 0 && ` · ${stats.pending} queued`}
-          </div>
-          {/* A plain <a>: a full page load, so the map starts fresh at ?at= (see MapView.tsx). */}
-          <a href={mapUrl(target.lonLat)} className={`${panel} px-3 py-2 font-semibold`}>
-            Map
-          </a>
+        <div className="flex flex-col items-end gap-2">
+          {!ar.active && (
+            <div className="flex items-start gap-2">
+              <div className={`${panel} hidden px-3 py-2 font-mono text-xs text-zinc-300 sm:block`}>
+                {stats.fps} fps · {stats.columns} columns · {stats.chunks} chunks
+                {stats.pending > 0 && ` · ${stats.pending} queued`}
+              </div>
+              {/* A plain <a>: a full page load, so the map starts fresh at ?at= (see MapView.tsx). */}
+              <a href={mapUrl(target.lonLat)} className={`${panel} px-3 py-2 font-semibold`}>
+                Map
+              </a>
+            </div>
+          )}
+          {ar.supported && !ar.active && (
+            <button
+              onClick={() => game.enterAR(rootRef.current!)}
+              className={`${panel} px-4 py-2 font-semibold hover:bg-zinc-800/80`}
+            >
+              Enter AR
+            </button>
+          )}
+          {ar.active && (
+            <button onClick={() => game.exitAR()} className={`${panel} px-4 py-2 font-semibold`} {...arUi}>
+              Exit AR
+            </button>
+          )}
+          {!ar.active && ar.message && <div className={`${panel} max-w-56 px-3 py-2 text-xs`}>{ar.message}</div>}
         </div>
       </div>
 
       {error && (
-        <div className={`${panel} self-center bg-red-600/90 px-4 py-2`} role="alert">
+        <div className={`${panel} self-center bg-red-600/90 px-4 py-2`} role="alert" {...arUi}>
           {error.message}
         </div>
       )}
 
+      {ar.active && <ArCrosshair message={ar.message} />}
+
       {status === "needs_username" && <UsernameDialog onSubmit={(name) => game.claim(name)} />}
 
-      {/* Bottom: mode toggle and palette */}
+      {/* Bottom: (AR calibration,) mode toggle and palette */}
       <div className="flex flex-col items-center gap-2">
-        <div className={`${panel} flex gap-1 p-1`} role="radiogroup" aria-label="Mode">
+        {ar.active && (
+          <div className={`${panel} flex gap-1 p-1`} {...arUi}>
+            {/* The compass is only roughly right: let the player turn the world into line. */}
+            <button onClick={() => game.rotateAR(5)} className={button} aria-label="Turn world left 5 degrees">
+              ⟲ 5°
+            </button>
+            <button onClick={() => game.recenterAR()} className={button}>
+              Recenter
+            </button>
+            <button onClick={() => game.rotateAR(-5)} className={button} aria-label="Turn world right 5 degrees">
+              5° ⟳
+            </button>
+          </div>
+        )}
+        <div className={`${panel} flex gap-1 p-1`} role="radiogroup" aria-label="Mode" {...arUi}>
           {(["place", "delete"] as const).map((m) => (
             <button
               key={m}
@@ -85,7 +132,7 @@ export default function Hud({ game }: { game: Game }) {
             </button>
           ))}
         </div>
-        <div className={`${panel} grid grid-cols-8 gap-1.5 p-2`} role="radiogroup" aria-label="Colour">
+        <div className={`${panel} grid grid-cols-8 gap-1.5 p-2`} role="radiogroup" aria-label="Colour" {...arUi}>
           {PALETTE.map((c, i) => (
             <button
               key={c.hex}
@@ -101,10 +148,31 @@ export default function Hud({ game }: { game: Game }) {
             />
           ))}
         </div>
-        <p className="hidden text-xs text-zinc-700 sm:block">
-          Click to {mode} · drag to pan · right-drag to rotate · scroll to zoom · WASD to move · X to switch mode
-        </p>
+        {!ar.active && (
+          <p className="hidden text-xs text-zinc-700 sm:block">
+            Click to {mode} · drag to pan · right-drag to rotate · scroll to zoom · WASD to move · X to switch mode
+          </p>
+        )}
       </div>
+    </div>
+  );
+}
+
+/** GPS accuracy and compass heading, so the player can judge the alignment. */
+function ArReadout({ ar }: { ar: ARState }) {
+  return (
+    <div className="mt-0.5 font-mono text-xs text-zinc-300">
+      GPS {ar.accuracy === null ? "…" : `±${ar.accuracy} m`} · {ar.heading === null ? "no compass" : `${ar.heading}°`}
+    </div>
+  );
+}
+
+/** AR aims with the middle of the screen; a tap places or deletes there. */
+function ArCrosshair({ message }: { message: string | null }) {
+  return (
+    <div className="absolute top-1/2 left-1/2 flex -translate-x-1/2 -translate-y-3 flex-col items-center gap-3">
+      <div className="h-6 w-6 rounded-full border-2 border-white shadow-[0_0_0_1px_rgba(0,0,0,0.4)]" />
+      {message && <div className={`${surface} max-w-64 px-3 py-1.5 text-center`}>{message}</div>}
     </div>
   );
 }
