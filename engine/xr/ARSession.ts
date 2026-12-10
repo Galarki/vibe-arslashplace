@@ -89,7 +89,11 @@ export interface ARHandlers {
 /** Elements matching this inside the overlay are UI: tapping them must not place voxels. */
 export const AR_UI_SELECTOR = "[data-ar-ui]";
 
-/** The anchor follows the floor estimate once it differs by more than this (metres). */
+/**
+ * Once the anchor sits on a confirmed floor, it only follows the estimate when
+ * that moves by more than this (metres), so the world doesn't jitter. The
+ * first confirmed height is always taken, however close it is to the guess.
+ */
 const FLOOR_UPDATE_M = 0.02;
 
 /** Hint while the floor height isn't known: it is measured from what the camera sees. */
@@ -140,6 +144,8 @@ export class ARSession {
 
   #anchor: Anchor | null = null;
   readonly #floor = new FloorEstimator();
+  /** Whether the anchor's floorY came from a confirmed estimate (false: still local-floor's guess). */
+  #floorApplied = false;
   #trackingLost = false;
   readonly #reticle: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
   readonly #gps: GpsWatch;
@@ -211,6 +217,7 @@ export class ARSession {
   /** "Re-scan floor": forget the measured height and measure again (e.g. it was wrong). */
   rescanFloor() {
     this.#floor.reset();
+    this.#floorApplied = false;
   }
 
   /** Turns the world by `degrees` (positive = counter-clockwise) around the player. */
@@ -264,11 +271,16 @@ export class ARSession {
     }
   }
 
-  /** Keeps the anchor's floor height (voxel layer 0) on the estimate, once it has moved noticeably. */
+  /**
+   * Keeps the anchor's floor height (voxel layer 0) on the estimate: always
+   * the first confirmed height, after that only noticeable changes.
+   */
   #syncFloor() {
     const height = this.#floor.height;
-    if (!this.#anchor || height === null || Math.abs(height - this.#anchor.floorY) <= FLOOR_UPDATE_M) return;
+    if (!this.#anchor || height === null) return;
+    if (this.#floorApplied && Math.abs(height - this.#anchor.floorY) <= FLOOR_UPDATE_M) return;
     this.#anchor = { ...this.#anchor, floorY: height };
+    this.#floorApplied = true;
     this.handlers.onAnchor(this.#anchor);
   }
 
@@ -317,6 +329,7 @@ export class ARSession {
     }
 
     this.#anchor = createAnchor(a.fix!.lonLat, yaw, this.#floor.height ?? 0);
+    this.#floorApplied = this.#floor.height !== null;
     this.#anchoring = null;
     this.handlers.onAnchor(this.#anchor);
   }
