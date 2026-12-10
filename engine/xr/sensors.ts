@@ -41,8 +41,9 @@ export const MAX_FIX_WAIT_MS = 8000;
 export interface GpsWatch {
   stop(): void;
   /**
-   * Asks for a fresh position right away. Needed when re-anchoring: while the
-   * phone stands still, watchPosition may not report anything new.
+   * Asks for a fresh position right away (when re-anchoring). The answer, if
+   * any, arrives through `onFix` like the others; watchPosition by itself may
+   * stay quiet while the phone stands still.
    */
   refresh(): void;
 }

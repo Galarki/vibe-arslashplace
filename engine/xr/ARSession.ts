@@ -70,8 +70,6 @@ const HEADING_SAMPLES = 30;
 const COMPASS_FRESH_MS = 300;
 /** Once GPS is ready, how long to wait for compass readings before giving up on them. */
 const COMPASS_WAIT_MS = 4000;
-/** On Recenter, a GPS fix younger than this is reused instead of waiting for a new one. */
-const RECENT_FIX_MS = 2000;
 
 export class ARSession {
   /** Whether this browser and device can run AR (false on desktops). */
@@ -185,14 +183,16 @@ export class ARSession {
   }
 
   /**
-   * Anchors again from a fresh GPS fix and compass heading (also used for the
-   * first anchor). The old anchor stays in use until the new one is ready.
+   * Anchors again from the latest GPS position and a new compass heading
+   * (also used for the first anchor). The old anchor stays in use until the
+   * new one is ready.
+   *
+   * GPS starts from the latest fix: the watch reports whenever the position
+   * changes, so while the phone stands still that fix is still current. If
+   * it isn't accurate, better fixes are awaited as usual (see fixReady).
    */
   recenter() {
-    const now = performance.now();
-    // A fix from the last moment is still good; otherwise wait for a new one.
-    const recent = this.#latestFix && now - this.#latestFix.at < RECENT_FIX_MS ? this.#latestFix : null;
-    this.#anchoring = { since: now, fix: recent, fixReadyAt: null, yaws: [] };
+    this.#anchoring = { since: performance.now(), fix: this.#latestFix, fixReadyAt: null, yaws: [] };
     this.#note = null;
     this.#gps.refresh();
   }
