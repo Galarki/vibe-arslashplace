@@ -40,7 +40,7 @@ export class Engine {
   readonly #grid: THREE.GridHelper;
   readonly #resize: ResizeObserver;
   readonly #keys = new Set<string>();
-  readonly #clock = new THREE.Clock();
+  readonly #timer = new THREE.Timer();
   #pickTargets: THREE.Object3D[] = [];
   #onFrame: ((dt: number) => void) | null = null;
   #onRebase: ((origin: VoxelPos) => void) | null = null;
@@ -87,7 +87,7 @@ export class Engine {
     window.addEventListener("blur", this.#onBlur);
 
     // setAnimationLoop (not requestAnimationFrame) so WebXR can drive it later.
-    this.renderer.setAnimationLoop(() => this.#frame());
+    this.renderer.setAnimationLoop((time) => this.#frame(time));
   }
 
   /** Called every frame with the elapsed seconds. */
@@ -170,8 +170,9 @@ export class Engine {
 
   // --- internals ----------------------------------------------------------------
 
-  #frame() {
-    const dt = Math.min(this.#clock.getDelta(), 0.1);
+  #frame(time: number) {
+    // Capped so a long pause (tab in background) doesn't cause a huge jump.
+    const dt = Math.min(this.#timer.update(time).getDelta(), 0.1);
     this.#moveWithKeys(dt);
     this.controls.update(dt);
     this.#rebaseIfFar();
