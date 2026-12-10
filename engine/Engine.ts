@@ -8,6 +8,11 @@
  * `origin` near the player. Scene position (0,0,0) = world voxel `origin`.
  * When the camera travels far from it, the origin is moved ("re-based", see
  * origin.ts) and listeners shift their objects to match.
+ *
+ * World group: everything that lives in voxel space (chunks, ghost, avatars)
+ * goes in `world`. In the normal view it sits at the scene root unchanged. In
+ * AR it is scaled, turned and moved so voxels land on the real world (see
+ * xr/anchor.ts), while the camera is driven by the phone's pose in metres.
  */
 import * as THREE from "three";
 import { MapControls } from "three/addons/controls/MapControls.js";
@@ -16,10 +21,22 @@ import { rebaseShift } from "./origin";
 import type { Vec3 } from "./picking";
 
 export interface RayHit {
-  /** Hit point in scene space. */
+  /** Hit point in world-group space (voxel units, relative to the render origin). */
   point: Vec3;
   /** Face normal (axis-aligned). */
   normal: Vec3;
+  /** Distance from the camera, in scene units (metres in AR). */
+  distance: number;
+}
+
+/** What AR changes, kept so leaving AR can put it all back. */
+interface SavedView {
+  origin: VoxelPos;
+  cameraPosition: THREE.Vector3;
+  cameraQuaternion: THREE.Quaternion;
+  target: THREE.Vector3;
+  background: THREE.Scene["background"];
+  fog: THREE.Scene["fog"];
 }
 
 const SKY = 0xbfdcf2;
@@ -32,6 +49,8 @@ export class Engine {
   readonly scene = new THREE.Scene();
   readonly camera: THREE.PerspectiveCamera;
   readonly controls: MapControls;
+  /** Holds everything in voxel space; see the header. */
+  readonly world = new THREE.Group();
 
   readonly #canvas: HTMLCanvasElement;
   readonly #raycaster = new THREE.Raycaster();
@@ -42,10 +61,12 @@ export class Engine {
   readonly #keys = new Set<string>();
   readonly #timer = new THREE.Timer();
   #pickTargets: THREE.Object3D[] = [];
-  #onFrame: ((dt: number) => void) | null = null;
+  #onFrame: ((dt: number, frame?: XRFrame) => void) | null = null;
   #onRebase: ((origin: VoxelPos) => void) | null = null;
   #origin: VoxelPos;
   #viewRange = 80;
+  /** Set while in AR. */
+  #saved: SavedView | null = null;
 
   constructor(canvas: HTMLCanvasElement, origin: VoxelPos) {
     this.#canvas = canvas;
@@ -76,7 +97,7 @@ export class Engine {
     this.scene.add(this.#ground);
 
     this.#grid = new THREE.GridHelper(64, 64, 0x5c7a4c, 0x6d8b5c);
-    this.scene.add(this.#grid);
+    this.scene.add(this.#grid, this.world);
 
     this.#resize = new ResizeObserver(() => this.#fit());
     this.#resize.observe(canvas);
@@ -86,12 +107,14 @@ export class Engine {
     window.addEventListener("keyup", this.#onKeyUp);
     window.addEventListener("blur", this.#onBlur);
 
-    // setAnimationLoop (not requestAnimationFrame) so WebXR can drive it later.
-    this.renderer.setAnimationLoop((time) => this.#frame(time));
+    // setAnimationLoop (not requestAnimationFrame) so WebXR can drive it: in
+    // AR the browser calls it with an XRFrame, once per camera frame.
+    this.renderer.setAnimationLoop((time, frame) => this.#frame(time, frame));
+    this.renderer.xr.addEventListener("sessionend", this.#exitXR);
   }
 
-  /** Called every frame with the elapsed seconds. */
-  onFrame(callback: (dt: number) => void) {
+  /** Called every frame with the elapsed seconds (and the XRFrame in AR). */
+  onFrame(callback: (dt: number, frame?: XRFrame) => void) {
     this.#onFrame = callback;
   }
 
@@ -109,6 +132,25 @@ export class Engine {
   }
 
   /**
+   * Moves the render origin. Camera and controls shift along, so the view
+   * doesn't change; onRebase listeners reposition their objects.
+   */
+  setOrigin(origin: VoxelPos) {
+    const delta = new THREE.Vector3(origin.x - this.#origin.x, origin.y - this.#origin.y, origin.z - this.#origin.z);
+    if (delta.lengthSq() === 0) return;
+    // MapControls keeps its damping state as offsets, so it carries on smoothly.
+    this.camera.position.sub(delta);
+    this.controls.target.sub(delta);
+    this.#origin = { ...origin };
+    this.#onRebase?.(this.origin);
+  }
+
+  /** True while an AR session is showing. */
+  get inXR(): boolean {
+    return this.renderer.xr.isPresenting;
+  }
+
+  /**
    * How far around the camera target the world is loaded, in voxels. The fog
    * is fitted to it so the edge of the loaded area fades out instead of
    * ending abruptly.
@@ -122,14 +164,31 @@ export class Engine {
     this.#pickTargets = objects;
   }
 
-  /** The world voxel column under the camera target. */
+  /**
+   * The world voxel column the player is at: under the camera target in the
+   * normal view, under the phone in AR.
+   */
   targetVoxel(): VoxelPos {
-    const t = this.controls.target;
+    const t = this.inXR ? this.cameraInWorld().position : this.controls.target;
     return {
       x: Math.floor(t.x) + this.#origin.x,
       y: 0,
       z: Math.floor(t.z) + this.#origin.z,
     };
+  }
+
+  /**
+   * The camera's position and rotation in world-group space (voxel units,
+   * relative to the render origin). Outside AR that's simply the camera's own.
+   */
+  cameraInWorld(): { position: THREE.Vector3; quaternion: THREE.Quaternion } {
+    this.camera.updateMatrixWorld();
+    this.world.updateMatrixWorld();
+    const local = this.world.matrixWorld.clone().invert().multiply(this.camera.matrixWorld);
+    const position = new THREE.Vector3();
+    const quaternion = new THREE.Quaternion();
+    local.decompose(position, quaternion, new THREE.Vector3());
+    return { position, quaternion };
   }
 
   /**
@@ -142,20 +201,65 @@ export class Engine {
       ((clientX - rect.left) / rect.width) * 2 - 1,
       -((clientY - rect.top) / rect.height) * 2 + 1,
     );
-    this.#raycaster.setFromCamera(ndc, this.camera);
+    return this.#cast(ndc, true);
+  }
 
-    const hit = this.#raycaster.intersectObjects(this.#pickTargets, false)[0];
-    if (hit?.face) {
-      return { point: hit.point, normal: hit.face.normal.clone() }; // chunk meshes aren't rotated
+  /**
+   * Casts a ray from the middle of the view (where the AR crosshair is)
+   * against the voxels only: in AR the real floor is the ground.
+   */
+  raycastCenter(): RayHit | null {
+    return this.#cast(new THREE.Vector2(0, 0), false);
+  }
+
+  /**
+   * Scales, turns and moves the world group (see xr/anchor.ts worldTransform).
+   * Only used in AR; leaving AR resets it.
+   */
+  setWorldTransform(t: { position: Vec3; yaw: number; scale: number }) {
+    this.world.position.set(t.position.x, t.position.y, t.position.z);
+    this.world.rotation.set(0, t.yaw, 0);
+    this.world.scale.setScalar(t.scale);
+    this.world.visible = true;
+  }
+
+  /**
+   * Switches to AR: transparent background (the camera image shows through),
+   * no fog, ground or grid, controls off, and the camera driven by the phone
+   * in the "local-floor" space (metres, y = 0 on the floor). Everything is
+   * put back when the session ends (#exitXR).
+   */
+  async enterXR(session: XRSession) {
+    if (this.#saved) throw new Error("Already in AR");
+    this.#saved = {
+      origin: this.origin,
+      cameraPosition: this.camera.position.clone(),
+      cameraQuaternion: this.camera.quaternion.clone(),
+      target: this.controls.target.clone(),
+      background: this.scene.background,
+      fog: this.scene.fog,
+    };
+    this.scene.background = null;
+    this.scene.fog = null;
+    this.#ground.visible = false;
+    this.#grid.visible = false;
+    this.world.visible = false; // until setWorldTransform puts it on the real floor
+    this.controls.enabled = false;
+    this.#keys.clear();
+
+    const xr = this.renderer.xr;
+    xr.enabled = true;
+    xr.setReferenceSpaceType("local-floor");
+    try {
+      await xr.setSession(session);
+    } catch (err) {
+      this.#exitXR();
+      throw err;
     }
-    const ground = this.#raycaster.ray.intersectPlane(this.#groundPlane, new THREE.Vector3());
-    if (ground && ground.distanceTo(this.camera.position) < 200) {
-      return { point: ground, normal: new THREE.Vector3(0, 1, 0) };
-    }
-    return null;
   }
 
   dispose() {
+    this.renderer.xr.removeEventListener("sessionend", this.#exitXR);
     this.renderer.setAnimationLoop(null);
     this.#resize.disconnect();
     window.removeEventListener("keydown", this.#onKeyDown);
@@ -170,35 +274,82 @@ export class Engine {
 
   // --- internals ----------------------------------------------------------------
 
-  #frame(time: number) {
+  #frame(time: number, frame?: XRFrame) {
     // Capped so a long pause (tab in background) doesn't cause a huge jump.
     const dt = Math.min(this.#timer.update(time).getDelta(), 0.1);
-    this.#moveWithKeys(dt);
-    this.controls.update(dt);
-    this.#rebaseIfFar();
-    this.#updateFog();
 
-    // Keep ground and grid under the camera target (grid snapped to voxels).
-    const t = this.controls.target;
-    this.#ground.position.x = t.x;
-    this.#ground.position.z = t.z;
-    this.#grid.position.set(Math.round(t.x), 0, Math.round(t.z));
+    if (frame) {
+      // AR: the phone moves the camera. Copy this frame's pose into it now
+      // (render() does it too, but only after the game has aimed with it).
+      this.renderer.xr.updateCamera(this.camera);
+    } else {
+      this.#moveWithKeys(dt);
+      this.controls.update(dt);
+      this.#rebaseIfFar();
+      this.#updateFog();
 
-    this.#onFrame?.(dt);
+      // Keep ground and grid under the camera target (grid snapped to voxels).
+      const t = this.controls.target;
+      this.#ground.position.x = t.x;
+      this.#ground.position.z = t.z;
+      this.#grid.position.set(Math.round(t.x), 0, Math.round(t.z));
+    }
+
+    this.#onFrame?.(dt, frame);
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /** Nearest voxel face (or, with `ground`, ground plane) hit along a ray through `ndc`. */
+  #cast(ndc: THREE.Vector2, ground: boolean): RayHit | null {
+    this.#raycaster.setFromCamera(ndc, this.camera);
+    const ray = this.#raycaster.ray;
+
+    const hit = this.#raycaster.intersectObjects(this.#pickTargets, false)[0];
+    if (hit?.face) {
+      // Chunk meshes are only moved inside the world group, never turned, so
+      // their face normals are already in world-group space.
+      const point = this.world.worldToLocal(hit.point.clone());
+      return { point, normal: hit.face.normal.clone(), distance: hit.distance };
+    }
+    if (!ground) return null;
+    const point = ray.intersectPlane(this.#groundPlane, new THREE.Vector3());
+    if (point && point.distanceTo(this.camera.position) < 200) {
+      return { point, normal: new THREE.Vector3(0, 1, 0), distance: point.distanceTo(ray.origin) };
+    }
+    return null;
   }
 
   #rebaseIfFar() {
     const shift = rebaseShift(this.controls.target, REBASE_DISTANCE);
     if (!shift) return;
-    const delta = new THREE.Vector3(shift.x, 0, shift.z);
-    // Camera and target move together, so the view is unchanged. MapControls
-    // keeps its damping state as offsets, so it carries on smoothly.
-    this.camera.position.sub(delta);
-    this.controls.target.sub(delta);
-    this.#origin = { x: this.#origin.x + shift.x, y: this.#origin.y, z: this.#origin.z + shift.z };
-    this.#onRebase?.(this.origin);
+    this.setOrigin({ x: this.#origin.x + shift.x, y: this.#origin.y, z: this.#origin.z + shift.z });
   }
+
+  /** Undoes enterXR. Runs when the session ends, however it ends. */
+  #exitXR = () => {
+    const saved = this.#saved;
+    if (!saved) return;
+    this.#saved = null;
+    this.renderer.xr.enabled = false;
+
+    this.scene.background = saved.background;
+    this.scene.fog = saved.fog;
+    this.#ground.visible = true;
+    this.#grid.visible = true;
+    this.world.position.set(0, 0, 0);
+    this.world.rotation.set(0, 0, 0);
+    this.world.scale.setScalar(1);
+    this.world.visible = true;
+
+    this.setOrigin(saved.origin);
+    this.camera.position.copy(saved.cameraPosition);
+    this.camera.quaternion.copy(saved.cameraQuaternion);
+    this.camera.scale.setScalar(1);
+    this.controls.target.copy(saved.target);
+    this.controls.enabled = true;
+    this.controls.update();
+    this.#fit();
+  };
 
   /**
    * Fog ends a bit before the edge of the loaded area. Seen from the camera,
@@ -243,6 +394,7 @@ export class Engine {
   #onBlur = () => this.#keys.clear();
 
   #fit() {
+    if (this.renderer.xr.isPresenting) return; // the XR session sets the size
     const width = this.#canvas.clientWidth;
     const height = this.#canvas.clientHeight;
     if (width === 0 || height === 0) return;
