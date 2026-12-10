@@ -18,6 +18,8 @@ import { formatAt, playUrl } from "@/lib/map/links";
 import { DEFAULT_SPAWN, parseSpawn } from "@/engine/spawn";
 
 const panel = "pointer-events-auto rounded-xl bg-zinc-900/75 text-zinc-50 shadow-lg backdrop-blur";
+// Its own background: adding bg-red to `panel` would clash with its bg-zinc.
+const alertPanel = "pointer-events-auto rounded-xl bg-red-600/90 text-zinc-50 shadow-lg backdrop-blur";
 const button = "rounded-lg px-3 py-1.5 font-semibold";
 
 const STATUS_LABEL: Record<string, string> = {
@@ -95,7 +97,7 @@ function MapHud({ map }: { map: MapController }) {
 
       <div className="flex flex-col items-center gap-2">
         {locationError && (
-          <div className={`${panel} bg-red-600/90 px-4 py-2`} role="alert">
+          <div className={`${alertPanel} px-4 py-2`} role="alert">
             {locationError}
           </div>
         )}
