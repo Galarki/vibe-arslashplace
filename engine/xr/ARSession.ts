@@ -171,6 +171,7 @@ export class ARSession {
     if (!this.#anchor) return;
     const p = this.engine.camera.position; // XR metres
     this.#anchor = rotateAnchor(this.#anchor, degrees, { x: p.x, z: p.z });
+    this.#note = null; // e.g. "No compass reading": the player is lining it up now
     this.handlers.onAnchor(this.#anchor);
   }
 
