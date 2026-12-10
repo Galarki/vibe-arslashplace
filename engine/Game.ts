@@ -37,7 +37,7 @@ export interface GameState {
   target: { voxel: VoxelPos; lonLat: LonLat };
   /** Latest server error, shown briefly as a toast. */
   error: { message: string; at: number } | null;
-  stats: { chunks: number; columns: number; pending: number };
+  stats: { chunks: number; columns: number; pending: number; fps: number };
 }
 
 export interface GameOptions {
@@ -61,6 +61,8 @@ export class Game {
   /** Last mouse position over the canvas (null for touch / when outside). */
   #hover: { x: number; y: number } | null = null;
   #press: { x: number; y: number; id: number } | null = null;
+  /** Frames counted for the FPS readout, and since when. */
+  #fps = { frames: 0, since: performance.now() };
 
   constructor(canvas: HTMLCanvasElement, { spawn, socketUrl }: GameOptions) {
     this.#canvas = canvas;
@@ -73,7 +75,7 @@ export class Game {
       color: DEFAULT_COLOR,
       target: { voxel: origin, lonLat: spawn },
       error: null,
-      stats: { chunks: 0, columns: 0, pending: 0 },
+      stats: { chunks: 0, columns: 0, pending: 0, fps: 0 },
     });
 
     this.#engine = new Engine(canvas, origin);
@@ -166,10 +168,21 @@ export class Game {
     // Re-aim the ghost every frame: the world under the cursor may have changed.
     this.#ghost.show(this.#hover ? this.#pick(this.#hover.x, this.#hover.y) : null, this.state.get().mode, this.state.get().color);
 
-    const stats = this.state.get().stats;
-    const pending = this.#meshes.backlog;
-    if (stats.chunks !== this.#meshes.count || stats.pending !== pending || stats.columns !== this.#columns.loadedCount) {
-      this.state.set({ stats: { chunks: this.#meshes.count, pending, columns: this.#columns.loadedCount } });
+    this.#updateStats();
+  }
+
+  #updateStats() {
+    const now = performance.now();
+    this.#fps.frames++;
+    let fps = this.state.get().stats.fps;
+    if (now - this.#fps.since >= 500) {
+      fps = Math.round((this.#fps.frames * 1000) / (now - this.#fps.since));
+      this.#fps = { frames: 0, since: now };
+    }
+    const next = { chunks: this.#meshes.count, pending: this.#meshes.backlog, columns: this.#columns.loadedCount, fps };
+    const prev = this.state.get().stats;
+    if (Object.keys(next).some((k) => next[k as keyof typeof next] !== prev[k as keyof typeof prev])) {
+      this.state.set({ stats: next });
     }
   }
 
