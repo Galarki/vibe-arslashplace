@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FloorEstimator, isFloorLike, MAX_TILT_DEG, MIN_SAMPLES, upAxis, WINDOW } from "./floor";
+import { FloorEstimator, isFloorLike, MAX_TILT_DEG, MIN_BELOW_CAMERA_M, MIN_SAMPLES, upAxis, WINDOW } from "./floor";
 
 const UP = { x: 0, y: 1, z: 0 };
 
@@ -122,5 +122,19 @@ describe("FloorEstimator", () => {
     expect(f.height).toBeNull();
     feed(f, 0.75, MIN_SAMPLES);
     expect(f.height).toBeCloseTo(0.75, 9); // a higher surface is fine again after a reset
+  });
+  it("ignores surfaces too close below the camera, so a table is never taken for the floor", () => {
+    const f = new FloorEstimator();
+    const camera = 1.5; // phone at chest height
+    for (let i = 0; i < 60; i++) expect(f.add(0.75, UP, camera)).toBe(false); // table: 0.75 m below
+    expect(f.height).toBeNull(); // still scanning, not a "temporary" table floor
+    for (let i = 0; i < MIN_SAMPLES; i++) expect(f.add(0.02, UP, camera)).toBe(true); // floor: 1.48 m below
+    expect(f.height).toBeCloseTo(0.02, 9);
+  });
+
+  it("counts a surface exactly MIN_BELOW_CAMERA_M below the camera", () => {
+    const f = new FloorEstimator();
+    expect(f.add(0, UP, MIN_BELOW_CAMERA_M)).toBe(true);
+    expect(f.add(0, UP, MIN_BELOW_CAMERA_M - 0.01)).toBe(false);
   });
 });

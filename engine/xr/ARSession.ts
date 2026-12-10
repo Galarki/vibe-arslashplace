@@ -253,11 +253,14 @@ export class ARSession {
     const space = this.engine.renderer.xr.getReferenceSpace();
     if (!space) return;
     // "Emulated" means the phone guesses its position (tracking lost): poses are unreliable then.
-    this.#trackingLost = frame.getViewerPose(space)?.emulatedPosition === true;
-    if (this.#trackingLost) return;
+    const viewer = frame.getViewerPose(space);
+    this.#trackingLost = viewer?.emulatedPosition === true;
+    if (this.#trackingLost || !viewer) return;
+    // The camera height lets the estimator ignore surfaces just below the phone (table tops).
+    const cameraY = viewer.transform.position.y;
     for (const result of frame.getHitTestResults(this.hitTest)) {
       const pose = result.getPose(space);
-      if (pose) this.#floor.add(pose.transform.position.y, upAxis(pose.transform.orientation));
+      if (pose) this.#floor.add(pose.transform.position.y, upAxis(pose.transform.orientation), cameraY);
     }
   }
 

@@ -10,6 +10,13 @@
  *  - Only horizontal, up-facing hits count: the hit pose's +Y axis (the
  *    surface normal) within MAX_TILT_DEG of straight up. Walls and slopes
  *    are ignored.
+ *  - And only hits well below the phone: at least MIN_BELOW_CAMERA_M under
+ *    the camera at that moment. Held at chest height (about 1.2-1.5 m), the
+ *    floor is over a metre down, while a table top is only 0.5-0.7 m down.
+ *    So a table can't be taken for the floor, not even before the real floor
+ *    has been seen. (Crouching low, the floor won't count either: the hint
+ *    keeps asking to scan.) Both heights are in the same XR space, so this
+ *    doesn't depend on Chrome's own floor guess.
  *  - Their heights go into BIN_M (5 cm) bins, over the last WINDOW samples.
  *  - The floor is the lowest bin that, together with its two neighbours,
  *    holds at least MIN_SAMPLES samples. Its height is the median of the
@@ -34,6 +41,8 @@ export const WINDOW = 300;
 export const MIN_SAMPLES = 15;
 /** A candidate this close to the confirmed floor (either way) is a refinement of it. */
 export const REFINE_M = 2 * BIN_M;
+/** A floor sample must be at least this far below the camera (rules out table tops). */
+export const MIN_BELOW_CAMERA_M = 0.8;
 /** How far a surface may tilt from horizontal and still count. */
 export const MAX_TILT_DEG = 15;
 
@@ -71,11 +80,13 @@ export class FloorEstimator {
   }
 
   /**
-   * Offers one hit: its height and surface normal. Returns whether it was
-   * used (false for walls, slopes and anything not facing up).
+   * Offers one hit: its height, surface normal and (optionally) the camera's
+   * height at that moment. Returns whether it was used (false for walls,
+   * slopes, anything not facing up, and surfaces too close below the camera).
    */
-  add(y: number, normal: Vec3): boolean {
+  add(y: number, normal: Vec3, cameraY?: number): boolean {
     if (!isFloorLike(normal) || !Number.isFinite(y)) return false;
+    if (cameraY !== undefined && cameraY - y < MIN_BELOW_CAMERA_M) return false;
     this.#heights.push(y);
     if (this.#heights.length > WINDOW) this.#heights.shift();
 
