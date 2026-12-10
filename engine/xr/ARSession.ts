@@ -30,7 +30,15 @@ import {
   type Anchor,
 } from "./anchor";
 import type { SurfaceHit } from "./aim";
-import { betterFix, fixReady, watchGps, watchOrientation, type GpsFix, type OrientationSample } from "./sensors";
+import {
+  betterFix,
+  fixReady,
+  watchGps,
+  watchOrientation,
+  type GpsFix,
+  type GpsWatch,
+  type OrientationSample,
+} from "./sensors";
 
 /** What the HUD shows about the session. */
 export interface ARStatus {
@@ -62,6 +70,8 @@ const HEADING_SAMPLES = 30;
 const COMPASS_FRESH_MS = 300;
 /** Once GPS is ready, how long to wait for compass readings before giving up on them. */
 const COMPASS_WAIT_MS = 4000;
+/** On Recenter, a GPS fix younger than this is reused instead of waiting for a new one. */
+const RECENT_FIX_MS = 2000;
 
 export class ARSession {
   /** Whether this browser and device can run AR (false on desktops). */
@@ -102,7 +112,8 @@ export class ARSession {
   #anchor: Anchor | null = null;
   #surface: SurfaceHit | null = null;
   readonly #reticle: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
-  readonly #stopSensors: (() => void)[];
+  readonly #gps: GpsWatch;
+  readonly #stopCompass: () => void;
 
   // Sensor state.
   #latestFix: GpsFix | null = null;
@@ -133,19 +144,17 @@ export class ARSession {
     session.addEventListener("end", this.#onEnd);
     overlay.addEventListener("beforexrselect", this.#onBeforeSelect);
 
-    this.#stopSensors = [
-      watchGps(
-        (fix) => {
-          this.#latestFix = fix;
-          this.#gpsProblem = null;
-          if (this.#anchoring) this.#anchoring.fix = betterFix(this.#anchoring.fix, fix);
-        },
-        (error) => {
-          this.#gpsProblem = error.denied ? "GPS permission denied" : `Waiting for GPS (${error.message})`;
-        },
-      ),
-      watchOrientation((sample) => (this.#compass = sample)),
-    ];
+    this.#gps = watchGps(
+      (fix) => {
+        this.#latestFix = fix;
+        this.#gpsProblem = null;
+        if (this.#anchoring) this.#anchoring.fix = betterFix(this.#anchoring.fix, fix);
+      },
+      (error) => {
+        this.#gpsProblem = error.denied ? "GPS permission denied" : `Waiting for GPS (${error.message})`;
+      },
+    );
+    this.#stopCompass = watchOrientation((sample) => (this.#compass = sample));
     this.recenter();
   }
 
@@ -180,8 +189,12 @@ export class ARSession {
    * first anchor). The old anchor stays in use until the new one is ready.
    */
   recenter() {
-    this.#anchoring = { since: performance.now(), fix: null, fixReadyAt: null, yaws: [] };
+    const now = performance.now();
+    // A fix from the last moment is still good; otherwise wait for a new one.
+    const recent = this.#latestFix && now - this.#latestFix.at < RECENT_FIX_MS ? this.#latestFix : null;
+    this.#anchoring = { since: now, fix: recent, fixReadyAt: null, yaws: [] };
     this.#note = null;
+    this.#gps.refresh();
   }
 
   end() {
@@ -283,7 +296,8 @@ export class ARSession {
     this.session.removeEventListener("select", this.#onSelect);
     this.session.removeEventListener("end", this.#onEnd);
     this.overlay.removeEventListener("beforexrselect", this.#onBeforeSelect);
-    this.#stopSensors.forEach((stop) => stop());
+    this.#gps.stop();
+    this.#stopCompass();
     try {
       this.hitTest.cancel();
     } catch {

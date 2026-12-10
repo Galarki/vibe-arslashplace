@@ -38,23 +38,34 @@ export const GOOD_ACCURACY_M = 10;
 /** After waiting this long, the best fix so far is used, whatever its accuracy. */
 export const MAX_FIX_WAIT_MS = 8000;
 
+export interface GpsWatch {
+  stop(): void;
+  /**
+   * Asks for a fresh position right away. Needed when re-anchoring: while the
+   * phone stands still, watchPosition may not report anything new.
+   */
+  refresh(): void;
+}
+
 /** Keeps calling `onFix` with new GPS positions until stopped. */
-export function watchGps(onFix: (fix: GpsFix) => void, onError: (error: GpsError) => void): () => void {
+export function watchGps(onFix: (fix: GpsFix) => void, onError: (error: GpsError) => void): GpsWatch {
   if (!("geolocation" in navigator)) {
     onError({ denied: false, message: "This browser has no GPS access" });
-    return () => {};
+    return { stop() {}, refresh() {} };
   }
-  const id = navigator.geolocation.watchPosition(
-    (p) =>
-      onFix({
-        lonLat: { lon: p.coords.longitude, lat: p.coords.latitude },
-        accuracy: p.coords.accuracy,
-        at: performance.now(),
-      }),
-    (e) => onError({ denied: e.code === e.PERMISSION_DENIED, message: e.message }),
-    { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 },
-  );
-  return () => navigator.geolocation.clearWatch(id);
+  const success = (p: GeolocationPosition) =>
+    onFix({
+      lonLat: { lon: p.coords.longitude, lat: p.coords.latitude },
+      accuracy: p.coords.accuracy,
+      at: performance.now(),
+    });
+  const failure = (e: GeolocationPositionError) => onError({ denied: e.code === e.PERMISSION_DENIED, message: e.message });
+  const options = { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 };
+  const id = navigator.geolocation.watchPosition(success, failure, options);
+  return {
+    stop: () => navigator.geolocation.clearWatch(id),
+    refresh: () => navigator.geolocation.getCurrentPosition(success, failure, options),
+  };
 }
 
 /**
