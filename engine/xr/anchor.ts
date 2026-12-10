@@ -5,24 +5,26 @@
  *
  *  - World voxels: +X east, +Y up (height layer), +Z south, so north is -Z.
  *    One unit is one Web Mercator unit (see shared/coords.ts).
- *  - XR space ("local-floor"): metres, +Y up, y = 0 on the real floor, and the
- *    origin roughly where the phone was when the AR session started. Its X and
+ *  - XR space ("local-floor"): metres, +Y up, and the origin roughly where
+ *    the phone was when the AR session started. Chrome puts y = 0 about on the
+ *    floor, but that is only a guess; the real floor is measured (floor.ts)
+ *    and called `floorY` below. Its X and
  *    Z axes point in whatever direction the phone happened to face, so they
  *    have nothing to do with north.
  *
  * An Anchor says how to go from one to the other, in three plain steps:
  *
  *  1. Shift: the GPS position (`center`, in world voxels) becomes the XR
- *     origin. Only horizontally: voxel y = 0, the ground layer, stays at
- *     y = 0, which is the floor.
+ *     origin horizontally. Vertically, voxel y = 0, the ground layer, goes to
+ *     the measured floor (`floorY` metres in XR space; 0 until it is known).
  *  2. Scale: a Mercator unit is cos(latitude) real metres (about 0.61 m in
  *     the Netherlands), so voxel units are multiplied by that (`scale`). The
  *     same factor on every axis, so cubes stay cubes.
  *  3. Turn: rotate about the vertical axis by `yaw` so that voxel north (-Z)
  *     points where the compass says north is.
  *
- *     voxelToXr(p) = turn(yaw, scale * (p - center))
- *     xrToVoxel(q) = turn(-yaw, q) / scale + center
+ *     voxelToXr(p) = turn(yaw, scale * (p - center)), and y = scale * p.y + floorY
+ *     xrToVoxel(q) = turn(-yaw, q) / scale + center, and y = (q.y - floorY) / scale
  *
  * Angle conventions (all checked by anchor.test.ts):
  *
@@ -58,6 +60,8 @@ export interface Anchor {
   scale: number;
   /** Turn from voxel space to XR space, radians, counter-clockwise seen from above. */
   yaw: number;
+  /** Height of the real floor in XR metres: where voxel y = 0 (the ground layer) sits. */
+  floorY: number;
 }
 
 const DEG = Math.PI / 180;
@@ -151,9 +155,18 @@ export function lonLatToWorld(lonLat: LonLat): { x: number; z: number } {
   return { x: m.x, z: -m.y + 0 };
 }
 
-/** Builds an anchor from a GPS fix and a yaw in degrees (see yawFromHeadings). */
-export function createAnchor(lonLat: LonLat, yawDegrees: number): Anchor {
-  return { center: lonLatToWorld(lonLat), scale: metresPerVoxel(lonLat.lat), yaw: wrapDegrees(yawDegrees) * DEG };
+/**
+ * Builds an anchor from a GPS fix and a yaw in degrees (see yawFromHeadings).
+ * `floorY` is the measured floor height, or 0 (Chrome's local-floor guess)
+ * while it isn't known yet.
+ */
+export function createAnchor(lonLat: LonLat, yawDegrees: number, floorY = 0): Anchor {
+  return {
+    center: lonLatToWorld(lonLat),
+    scale: metresPerVoxel(lonLat.lat),
+    yaw: wrapDegrees(yawDegrees) * DEG,
+    floorY,
+  };
 }
 
 /** Rotates a horizontal vector by `yaw` radians counter-clockwise seen from above (three.js rotation.y). */
@@ -167,21 +180,23 @@ function turn(yaw: number, x: number, z: number): { x: number; z: number } {
 export function voxelToXr(anchor: Anchor, p: Vec3): Vec3 {
   const { center, scale, yaw } = anchor;
   const h = turn(yaw, (p.x - center.x) * scale, (p.z - center.z) * scale);
-  return { x: h.x, y: p.y * scale, z: h.z };
+  return { x: h.x, y: p.y * scale + anchor.floorY, z: h.z };
 }
 
 /** XR metres -> world voxel coordinates (fractional). */
 export function xrToVoxel(anchor: Anchor, q: Vec3): Vec3 {
-  const { center, scale, yaw } = anchor;
+  const { center, scale, yaw, floorY } = anchor;
   const h = turn(-yaw, q.x, q.z);
-  return { x: h.x / scale + center.x, y: q.y / scale, z: h.z / scale + center.z };
+  return { x: h.x / scale + center.x, y: (q.y - floorY) / scale, z: h.z / scale + center.z };
 }
 
 /**
  * Where to put the group that holds the voxel world, given the render origin
  * (scene position 0,0,0 = world voxel `origin`, see Engine.ts). The group
  * maps scene units to XR metres: scaled by `scale`, turned by `yaw`, and
- * moved so the origin voxel's corner lands where voxelToXr puts it.
+ * moved so the origin voxel's corner lands where voxelToXr puts it. The
+ * origin is at y = 0, so that is also what lifts the ground layer onto the
+ * measured floor (position.y = floorY).
  */
 export function worldTransform(anchor: Anchor, origin: VoxelPos): { position: Vec3; yaw: number; scale: number } {
   return { position: voxelToXr(anchor, origin), yaw: anchor.yaw, scale: anchor.scale };

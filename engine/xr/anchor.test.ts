@@ -156,6 +156,34 @@ describe("createAnchor / voxelToXr / xrToVoxel", () => {
     expect(xrToVoxel(a, { x: 1.5, y: 0, z: -2 }).y).toBe(0);
   });
 
+  it("puts the ground layer on the measured floor, not on y = 0", () => {
+    const a = createAnchor(DAM, 42, 0.02);
+    const cell = lonLatToVoxel(DAM);
+    expect(a.floorY).toBe(0.02);
+    expect(voxelToXr(a, { x: cell.x, y: 0, z: cell.z }).y).toBeCloseTo(0.02, 12);
+    // One voxel up is one voxel (scale metres) above the floor.
+    expect(voxelToXr(a, { x: cell.x + 3, y: 1, z: cell.z - 7 }).y).toBeCloseTo(0.02 + a.scale, 12);
+    expect(xrToVoxel(a, { x: 1.5, y: 0.02, z: -2 }).y).toBeCloseTo(0, 12);
+    expect(xrToVoxel(a, { x: 1.5, y: 0.02 + a.scale, z: -2 }).y).toBeCloseTo(1, 12);
+    // A table 0.75 m up is about 1.2 voxels above the ground layer.
+    expect(xrToVoxel(a, { x: 0, y: 0.75, z: 0 }).y).toBeCloseTo((0.75 - 0.02) / a.scale, 12);
+  });
+
+  it("round-trips with a floor height too", () => {
+    const cell = lonLatToVoxel(DAM);
+    for (const floorY of [-0.3, 0.02, 0.4]) {
+      const a = createAnchor(DAM, 17, floorY);
+      for (const p of [
+        { x: cell.x, y: 0, z: cell.z },
+        { x: cell.x + 12.25, y: 3.5, z: cell.z - 40.75 },
+      ]) {
+        expectClose(xrToVoxel(a, voxelToXr(a, p)), p, 6);
+      }
+      const q = { x: 3.2, y: 1.1, z: -7.9 };
+      expectClose(voxelToXr(a, xrToVoxel(a, q)), q, 6);
+    }
+  });
+
   it("round-trips voxel -> XR -> voxel", () => {
     const cell = lonLatToVoxel(DAM);
     for (const yaw of [0, 17, 90, 180, -90, 271]) {
@@ -223,6 +251,22 @@ describe("worldTransform", () => {
     }
   });
 
+  it("lifts the group onto the measured floor", () => {
+    const cell = lonLatToVoxel(DAM);
+    const origin = { x: cell.x, y: 0, z: cell.z };
+    const t = worldTransform(createAnchor(DAM, 10, 0.02), origin);
+    expect(t.position.y).toBeCloseTo(0.02, 12);
+    // A scene point on the ground layer (y = 0) lands on the floor.
+    const a = createAnchor(DAM, 77, -0.15);
+    const group = new THREE.Object3D();
+    const u = worldTransform(a, origin);
+    group.position.set(u.position.x, u.position.y, u.position.z);
+    group.rotation.y = u.yaw;
+    group.scale.setScalar(u.scale);
+    group.updateMatrixWorld();
+    expect(new THREE.Vector3(4, 0, -3).applyMatrix4(group.matrixWorld).y).toBeCloseTo(-0.15, 9);
+  });
+
   it("keeps the numbers small when the origin is the GPS voxel", () => {
     const cell = lonLatToVoxel(DAM);
     const t = worldTransform(anchorAt(10), { x: cell.x, y: 0, z: cell.z });
@@ -246,6 +290,12 @@ describe("rotateAnchor", () => {
     const b = rotateAnchor(a, 5, pivot);
     expectClose(voxelToXr(b, under), { x: pivot.x, y: 0, z: pivot.z }, 6);
     expect(b.scale).toBe(a.scale);
+  });
+
+  it("keeps the floor height when rotating", () => {
+    const a = createAnchor(DAM, 30, 0.02);
+    expect(rotateAnchor(a, 5).floorY).toBe(0.02);
+    expect(rotateAnchor(a, -5, { x: 2, z: 1 }).floorY).toBe(0.02);
   });
 
   it("rotates about the XR origin by default and undoes cleanly", () => {
