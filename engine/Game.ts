@@ -1,11 +1,15 @@
 /**
  * Ties everything together: Engine (3D), ClientWorld (data), ChunkMeshes,
- * the Ghost, the GameSocket (network) and pointer input.
+ * the Ghost, the GameSocket (network), pointer input and AR (ARSession).
  *
  * The server is authoritative: clicking sends place/delete, and the world only
  * changes when the server's broadcast comes back (usually a few ms later).
  *
  * React reads `game.state` (a Store) for the HUD and calls the public methods.
+ *
+ * In AR the same loop runs, with three differences: the camera is the phone,
+ * the aim is the screen centre (voxels first, else the real surface found by
+ * the hit test), and a tap on the screen places or deletes.
  */
 import { voxelToColumn } from "@/shared/chunks";
 import { CHUNK_SIZE } from "@/shared/world";
@@ -22,6 +26,9 @@ import { PlayerAvatars } from "./PlayerAvatars";
 import { cameraPose, PoseThrottle } from "./pose";
 import { ClientWorld } from "./world/ClientWorld";
 import { createMesher, type Mesher } from "./world/MeshWorkers";
+import { surfaceTarget, worldTransform, type Anchor } from "./xr/anchor";
+import { ARSession, type ARStatus } from "./xr/ARSession";
+import { requestLocation, watchLocationPermission, type LocationPermission } from "./xr/sensors";
 
 /** Columns loaded around the player (radius in columns of 16 voxels). */
 const VIEW_RADIUS = 5;
@@ -42,6 +49,20 @@ export interface GameState {
   stats: { chunks: number; columns: number; pending: number; fps: number };
   /** Other players currently in view. */
   players: number;
+  ar: ARState;
+}
+
+export interface ARState {
+  /** This device can run AR, so the HUD offers "Enter AR". */
+  supported: boolean;
+  /** An AR session is running. */
+  active: boolean;
+  /** Hint or problem to show, e.g. "Point at the floor". */
+  message: string | null;
+  /** GPS accuracy in metres. */
+  accuracy: number | null;
+  /** Compass heading the camera faces, degrees clockwise from north. */
+  heading: number | null;
 }
 
 export interface GameOptions {
@@ -69,6 +90,14 @@ export class Game {
   #press: { x: number; y: number; id: number } | null = null;
   /** Frames counted for the FPS readout, and since when. */
   #fps = { frames: 0, since: performance.now() };
+  #disposed = false;
+
+  #ar: ARSession | null = null;
+  #arStarting = false;
+  #arStatus: ARStatus | null = null;
+  /** The voxel the AR crosshair points at (what a tap would place/delete). */
+  #arTarget: VoxelPos | null = null;
+  #location: LocationPermission = "unknown";
 
   constructor(canvas: HTMLCanvasElement, { spawn, socketUrl }: GameOptions) {
     this.#canvas = canvas;
@@ -83,6 +112,7 @@ export class Game {
       error: null,
       stats: { chunks: 0, columns: 0, pending: 0, fps: 0 },
       players: 0,
+      ar: { supported: false, active: false, message: null, accuracy: null, heading: null },
     });
 
     this.#engine = new Engine(canvas, origin);
@@ -91,8 +121,8 @@ export class Game {
     this.#meshes = new ChunkMeshes(this.#world, this.#mesher, origin);
     this.#ghost = new Ghost(origin);
     this.#avatars = new PlayerAvatars(origin);
-    this.#engine.scene.add(this.#meshes.group, this.#ghost.object, this.#avatars.group);
-    this.#engine.onFrame((dt) => this.#frame(dt));
+    this.#engine.world.add(this.#meshes.group, this.#ghost.object, this.#avatars.group);
+    this.#engine.onFrame((dt, frame) => this.#frame(dt, frame));
     this.#engine.onRebase((o) => {
       this.#meshes.setOrigin(o);
       this.#ghost.setOrigin(o);
@@ -103,6 +133,13 @@ export class Game {
     this.#listen();
     this.#bindInput();
     this.#socket.connect();
+
+    // Offer AR only where it works (phones with ARCore); desktops see no change.
+    ARSession.isSupported().then((supported) => {
+      if (!supported || this.#disposed) return;
+      this.#cleanup.push(watchLocationPermission((p) => (this.#location = p)));
+      this.#setAR({ supported: true });
+    });
   }
 
   // --- Public API (used by the HUD) ---------------------------------------------
@@ -123,7 +160,73 @@ export class Game {
     this.#socket.claim(username);
   }
 
+  /**
+   * Starts AR with `overlay` (the HUD) drawn over the camera image. Call it
+   * straight from a click handler: browsers only start AR on a user gesture.
+   */
+  enterAR(overlay: HTMLElement) {
+    if (this.#ar || this.#arStarting) return;
+    // AR needs GPS. Ask for it here, outside AR, where the browser can show its prompt.
+    if (this.#location === "denied") {
+      this.#setAR({ message: "Location access is blocked. Allow it in the site settings to use AR." });
+      return;
+    }
+    if (this.#location === "prompt") {
+      this.#setAR({ message: "Allow location access, then tap Enter AR again." });
+      requestLocation().then(
+        () => {
+          this.#location = "granted";
+          this.#setAR({ message: "Location allowed. Tap Enter AR to start." });
+        },
+        (e: GeolocationPositionError) =>
+          this.#setAR({ message: e.code === e.PERMISSION_DENIED ? "GPS permission denied" : "Couldn't get your location" }),
+      );
+      return;
+    }
+
+    this.#arStarting = true;
+    this.#setAR({ message: null });
+    ARSession.start(this.#engine, overlay, {
+      onAnchor: (anchor) => this.#placeWorld(anchor),
+      onSelect: () => {
+        if (this.#arTarget) this.#edit(this.#arTarget);
+      },
+      onStatus: (status) => {
+        this.#arStatus = status;
+        this.#setAR({ accuracy: status.accuracy, heading: status.heading });
+      },
+      onEnd: () => this.#leftAR(),
+    })
+      .then(
+        (session) => {
+          this.#ar = session;
+          this.#setAR({ active: true });
+        },
+        (err: unknown) => {
+          const message = `Couldn't start AR: ${err instanceof Error ? err.message : String(err)}`;
+          this.state.set({ error: { message, at: Date.now() } });
+        },
+      )
+      .finally(() => (this.#arStarting = false));
+  }
+
+  exitAR() {
+    this.#ar?.end();
+  }
+
+  /** Turns the AR world by `degrees` around the player (positive = counter-clockwise). */
+  rotateAR(degrees: number) {
+    this.#ar?.rotate(degrees);
+  }
+
+  /** Re-anchors the AR world from a new GPS fix and compass heading. */
+  recenterAR() {
+    this.#ar?.recenter();
+  }
+
   dispose() {
+    this.#disposed = true;
+    this.#ar?.end();
     this.#cleanup.forEach((fn) => fn());
     this.#socket.close();
     this.#meshes.dispose();
@@ -170,7 +273,7 @@ export class Game {
 
   // --- Per frame --------------------------------------------------------------------
 
-  #frame(dt: number) {
+  #frame(dt: number, frame?: XRFrame) {
     // Load/unload columns as the camera target moves.
     const target = this.#engine.targetVoxel();
     const change = this.#columns.update(voxelToColumn(target));
@@ -183,20 +286,26 @@ export class Game {
 
     this.#meshes.update();
     this.#engine.setPickTargets(this.#meshes.meshes);
-    this.#avatars.update(dt, this.#engine.camera.position);
-    this.#sendPose();
+    const camera = this.#engine.cameraInWorld();
+    this.#avatars.update(dt, camera.position);
+    this.#sendPose(camera);
 
     // Re-aim the ghost every frame: the world under the cursor may have changed.
-    this.#ghost.show(this.#hover ? this.#pick(this.#hover.x, this.#hover.y) : null, this.state.get().mode, this.state.get().color);
+    const aim = this.#ar && frame ? this.#aimAR(frame) : this.#hover ? this.#pick(this.#hover.x, this.#hover.y) : null;
+    this.#ghost.show(aim, this.state.get().mode, this.state.get().color);
 
     this.#updateStats();
   }
 
-  /** Tells the server where our camera is (throttled, only when it moved). */
-  #sendPose() {
+  /**
+   * Tells the server where our camera is (throttled, only when it moved).
+   * `camera` is in world-group space, so in AR this is the phone's real-world spot.
+   */
+  #sendPose(camera: ReturnType<Engine["cameraInWorld"]>) {
     if (this.state.get().status !== "ready") return;
-    const { camera, origin } = this.#engine;
-    const pose = cameraPose(camera.position, camera.quaternion.toArray() as [number, number, number, number], origin);
+    if (this.#engine.inXR && !this.#ar?.anchor) return; // not placed on the map yet
+    const quaternion = camera.quaternion.toArray() as [number, number, number, number];
+    const pose = cameraPose(camera.position, quaternion, this.#engine.origin);
     const toSend = this.#poseThrottle.poll(performance.now(), pose);
     if (toSend) this.#socket.pose(toSend);
   }
@@ -264,11 +373,68 @@ export class Game {
   }
 
   #act(clientX: number, clientY: number) {
-    if (this.state.get().status !== "ready") return;
     const target = this.#pick(clientX, clientY);
-    if (!target) return;
+    if (target) this.#edit(target);
+  }
+
+  /** Places or deletes at `target`, depending on the mode. */
+  #edit(target: VoxelPos) {
+    if (this.state.get().status !== "ready") return;
     const { mode, color } = this.state.get();
     if (mode === "place") this.#socket.place(target, color);
     else this.#socket.delete(target);
+  }
+
+  // --- AR ---------------------------------------------------------------------------
+
+  /**
+   * What the AR crosshair (screen centre) points at. A voxel in front of the
+   * real surface wins: place against its face or delete it, as on desktop.
+   * Otherwise a real surface: place in the cell there (nothing to delete).
+   */
+  #aimAR(frame: XRFrame): VoxelPos | null {
+    const ar = this.#ar!;
+    const surface = ar.update(frame);
+    const anchor = ar.anchor;
+    const mode = this.state.get().mode;
+    let target: VoxelPos | null = null;
+    if (anchor) {
+      const voxel = this.#engine.raycastCenter();
+      if (voxel && (!surface || voxel.distance <= surface.distance)) {
+        target = pickTarget(mode, voxel.point, voxel.normal, this.#engine.origin);
+      } else if (surface && mode === "place") {
+        target = surfaceTarget(anchor, surface.point);
+      }
+    }
+    this.#arTarget = target;
+
+    const aimHint = mode === "place" ? "Point at the floor" : "Point at a voxel";
+    this.#setAR({ message: this.#arStatus?.message ?? (anchor && !target ? aimHint : null) });
+    return target;
+  }
+
+  /**
+   * Places the voxel world on the real one. The render origin moves to the
+   * anchor first, so scene numbers stay small (see Engine.ts).
+   */
+  #placeWorld(anchor: Anchor) {
+    const origin = { x: Math.floor(anchor.center.x), y: 0, z: Math.floor(anchor.center.z) };
+    this.#engine.setOrigin(origin);
+    this.#engine.setWorldTransform(worldTransform(anchor, origin));
+  }
+
+  /** The AR session ended; the engine has already restored the normal view. */
+  #leftAR() {
+    this.#ar = null;
+    this.#arStatus = null;
+    this.#arTarget = null;
+    this.#setAR({ active: false, message: null, accuracy: null, heading: null });
+  }
+
+  /** Updates part of state.ar (only notifies the HUD if something changed). */
+  #setAR(patch: Partial<ARState>) {
+    const ar = this.state.get().ar;
+    const changed = (Object.keys(patch) as (keyof ARState)[]).some((k) => !Object.is(patch[k], ar[k]));
+    if (changed) this.state.set({ ar: { ...ar, ...patch } });
   }
 }
