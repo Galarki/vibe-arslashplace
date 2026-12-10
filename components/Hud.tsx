@@ -101,7 +101,7 @@ export default function Hud({ game }: { game: Game }) {
 
       {status === "needs_username" && <UsernameDialog onSubmit={(name) => game.claim(name)} />}
 
-      {/* Bottom: (AR calibration,) mode toggle and palette */}
+      {/* Bottom: (AR calibration and floor re-scan,) mode toggle and palette */}
       <div className="flex flex-col items-center gap-2">
         {ar.active && (
           <div className={`${panel} flex gap-1 p-1`} {...arUi}>
@@ -114,6 +114,10 @@ export default function Hud({ game }: { game: Game }) {
             </button>
             <button onClick={() => game.rotateAR(-5)} className={button} aria-label="Turn world right 5 degrees">
               5° ⟳
+            </button>
+            {/* The floor height is measured; if it looks wrong, measure it again. */}
+            <button onClick={() => game.rescanFloorAR()} className={button} aria-label="Re-scan floor">
+              Floor
             </button>
           </div>
         )}
