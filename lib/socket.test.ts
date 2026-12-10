@@ -135,4 +135,30 @@ describe("GameSocket", () => {
     socket.claim("alice");
     expect(await resubscribed).toMatchObject({ type: "column", cx: 0, cz: 0 });
   });
+
+  it("sends poses only once logged in, and they reach nearby players", async () => {
+    const alice = makeSocket().socket;
+    alice.connect();
+    await waitForStatus(alice, "needs_username");
+    alice.claim("alice");
+    await waitForStatus(alice, "ready");
+    alice.subscribe([{ cx: 0, cz: 0 }]);
+    await waitFor(alice, "column");
+
+    const bob = makeSocket().socket;
+    const errors: string[] = [];
+    bob.on("error", (m) => errors.push(m.code));
+    bob.connect();
+    await waitForStatus(bob, "needs_username");
+    const early = { position: { x: 1, y: 5, z: 1 }, quaternion: [0, 0, 0, 1] as [number, number, number, number] };
+    bob.pose(early); // not logged in yet: must be dropped, not sent
+    bob.claim("bob");
+    await waitForStatus(bob, "ready");
+
+    const joined = waitFor(alice, "player:join");
+    const pose = { ...early, position: { x: 5.5, y: 12, z: 6.25 } };
+    bob.pose(pose);
+    expect(await joined).toMatchObject({ type: "player:join", username: "bob", pose });
+    expect(errors).toEqual([]); // the early pose didn't cause "not_authenticated"
+  });
 });

@@ -22,6 +22,12 @@ export const MAX_MESSAGE_BYTES = 16 * 1024;
 /** Max columns in one subscribe/unsubscribe message. */
 export const MAX_COLUMNS_PER_MESSAGE = 256;
 
+/**
+ * Clients send their pose at most this often. The server drops poses that
+ * arrive faster than half of it (some slack for network jitter).
+ */
+export const POSE_INTERVAL_MS = 100;
+
 export const USERNAME_MIN = 3;
 export const USERNAME_MAX = 20;
 export const USERNAME_PATTERN = /^[A-Za-z0-9_-]+$/;
@@ -143,8 +149,13 @@ export type ServerMessage =
   | { type: "voxel"; action: "delete"; x: number; y: number; z: number; by: string }
   /** When the user may place again (epoch ms). */
   | { type: "cooldown"; until: number }
-  | { type: "player:join"; username: string; pose: Pose }
-  | { type: "player:pose"; username: string; pose: Pose }
-  | { type: "player:leave"; username: string };
+  /**
+   * Another player came into view (their camera is in a column you're
+   * subscribed to). `id` identifies the connection, not the user: the same
+   * user in two tabs is two players with the same username.
+   */
+  | { type: "player:join"; id: number; username: string; pose: Pose }
+  | { type: "player:pose"; id: number; pose: Pose }
+  | { type: "player:leave"; id: number };
 
 export type ServerMessageType = ServerMessage["type"];

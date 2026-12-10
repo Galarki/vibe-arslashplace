@@ -18,7 +18,7 @@ const STATUS_LABEL: Record<string, string> = {
 
 export default function Hud({ game }: { game: Game }) {
   const state = useStore(game.state);
-  const { status, username, mode, color, target, error, stats } = state;
+  const { status, username, mode, color, target, error, stats, players } = state;
 
   // Hide the error toast after a few seconds.
   useEffect(() => {
@@ -41,6 +41,11 @@ export default function Hud({ game }: { game: Game }) {
           <div className="mt-0.5 font-mono text-xs text-zinc-300">
             {target.lonLat.lat.toFixed(5)}, {target.lonLat.lon.toFixed(5)}
           </div>
+          {players > 0 && (
+            <div className="mt-0.5 text-xs text-zinc-300">
+              {players} {players === 1 ? "player" : "players"} nearby
+            </div>
+          )}
         </div>
         <div className={`${panel} hidden px-3 py-2 font-mono text-xs text-zinc-300 sm:block`}>
           {stats.fps} fps · {stats.columns} columns · {stats.chunks} chunks

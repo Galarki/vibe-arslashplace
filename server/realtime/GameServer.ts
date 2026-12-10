@@ -8,6 +8,7 @@
 import { columnKey, voxelToColumn } from "@/shared/chunks";
 import {
   parseClientMessage,
+  POSE_INTERVAL_MS,
   type ClientMessage,
   type ColumnRef,
   type ErrorCode,
@@ -15,6 +16,7 @@ import {
   type ServerMessage,
 } from "@/shared/protocol";
 import type { UserStore, WorldStore } from "../stores/types";
+import { Presence } from "./Presence";
 import { Rooms } from "./rooms";
 
 export interface Connection {
@@ -34,7 +36,12 @@ export interface GameServerDeps {
   world: WorldStore;
   config: GameServerConfig;
   log?: (message: string) => void;
+  /** Clock in ms, replaceable in tests. */
+  now?: () => number;
 }
+
+/** Poses closer together than this are dropped (clients send every POSE_INTERVAL_MS). */
+const MIN_POSE_GAP_MS = POSE_INTERVAL_MS / 2;
 
 /** What the transport layer gets back for each new connection. */
 export interface SessionHandle {
@@ -44,11 +51,17 @@ export interface SessionHandle {
 
 class Session {
   user: PublicUser | null = null;
+  /** When the last accepted pose arrived. */
+  lastPoseAt = -Infinity;
   readonly columns = new Set<string>();
   /** Messages from one client are handled one at a time, in order. */
   queue: Promise<void> = Promise.resolve();
 
-  constructor(readonly conn: Connection) {}
+  /** `id` identifies this connection to other players (see player:join). */
+  constructor(
+    readonly conn: Connection,
+    readonly id: number,
+  ) {}
 
   send(message: ServerMessage) {
     this.conn.send(JSON.stringify(message));
@@ -64,14 +77,18 @@ export class GameServer {
   readonly #world: WorldStore;
   readonly #config: GameServerConfig;
   readonly #log: (message: string) => void;
+  readonly #now: () => number;
   readonly #rooms = new Rooms<Session>();
+  readonly #presence = new Presence<Session>(this.#rooms, (to, data) => to.conn.send(data));
   readonly #sessions = new Set<Session>();
+  #nextSessionId = 1;
 
-  constructor({ users, world, config, log = () => {} }: GameServerDeps) {
+  constructor({ users, world, config, log = () => {}, now = Date.now }: GameServerDeps) {
     this.#users = users;
     this.#world = world;
     this.#config = config;
     this.#log = log;
+    this.#now = now;
   }
 
   get connectionCount() {
@@ -79,7 +96,7 @@ export class GameServer {
   }
 
   connect(conn: Connection): SessionHandle {
-    const session = new Session(conn);
+    const session = new Session(conn, this.#nextSessionId++);
     this.#sessions.add(session);
 
     return {
@@ -116,7 +133,7 @@ export class GameServer {
       case "delete":
         return this.#delete(session, session.user, msg);
       case "pose":
-        return; // Player presence arrives in Phase 6.
+        return this.#pose(session, session.user, msg);
     }
   }
 
@@ -154,6 +171,7 @@ export class GameServer {
       }
       session.columns.add(key);
       this.#rooms.join(key, session);
+      this.#presence.subscribed(session, key);
       const voxels = await this.#world.getColumn(column);
       session.send({ type: "column", cx: column.cx, cz: column.cz, voxels });
     }
@@ -162,7 +180,10 @@ export class GameServer {
   #unsubscribe(session: Session, columns: ColumnRef[]) {
     for (const column of columns) {
       const key = columnKey(column);
-      if (session.columns.delete(key)) this.#rooms.leave(key, session);
+      if (session.columns.delete(key)) {
+        this.#rooms.leave(key, session);
+        this.#presence.unsubscribed(session, key);
+      }
     }
   }
 
@@ -195,6 +216,14 @@ export class GameServer {
     });
   }
 
+  #pose(session: Session, user: PublicUser, msg: Extract<ClientMessage, { type: "pose" }>) {
+    // Silently drop floods; a well-behaved client never sends this fast.
+    const now = this.#now();
+    if (now - session.lastPoseAt < MIN_POSE_GAP_MS) return;
+    session.lastPoseAt = now;
+    this.#presence.move(session, { id: session.id, username: user.username }, msg.pose);
+  }
+
   // --- Helpers ----------------------------------------------------------------
 
   /**
@@ -209,10 +238,16 @@ export class GameServer {
   }
 
   #disconnect(session: Session) {
+    this.#presence.remove(session);
     for (const key of session.columns) this.#rooms.leave(key, session);
     session.columns.clear();
     this.#sessions.delete(session);
     if (session.user) this.#log(`${session.user.username} disconnected`);
+  }
+
+  /** For tests: players with a known position. */
+  get playerCount() {
+    return this.#presence.playerCount;
   }
 
   /** For tests: number of non-empty column rooms. */

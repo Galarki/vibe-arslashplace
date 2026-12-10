@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import type { ServerMessage } from "@/shared/protocol";
+import { POSE_INTERVAL_MS, type ServerMessage } from "@/shared/protocol";
 import { MemoryUserStore, MemoryWorldStore } from "../stores/memory";
 import { GameServer, type SessionHandle } from "./GameServer";
 
@@ -33,12 +33,16 @@ class FakeClient {
 }
 
 let server: GameServer;
+/** Fake clock for the server (ms). */
+let clock: number;
 
 beforeEach(() => {
+  clock = 1_000_000;
   server = new GameServer({
     users: new MemoryUserStore(),
     world: new MemoryWorldStore(),
     config: { cooldownMs: 0, maxColumnsPerClient: 4 },
+    now: () => clock,
   });
 });
 
@@ -180,5 +184,85 @@ describe("subscriptions and voxels", () => {
     const p2 = alice.send({ type: "delete", x: 0, y: 0, z: 0 });
     await Promise.all([p1, p2]);
     expect(alice.take().map((m) => (m.type === "voxel" ? m.action : m.type))).toEqual(["place", "delete"]);
+  });
+});
+
+describe("presence", () => {
+  const pose = (x: number, z: number) => ({ position: { x, y: 20, z }, quaternion: [0, 0, 0, 1] });
+
+  /** Sends a pose, a comfortable POSE_INTERVAL_MS after the previous one. */
+  async function moveTo(client: FakeClient, x: number, z: number) {
+    clock += POSE_INTERVAL_MS;
+    await client.send({ type: "pose", pose: pose(x, z) });
+  }
+
+  it("shows a nearby player joining, moving and disconnecting", async () => {
+    const alice = await joined("alice");
+    const bob = await joined("bob");
+    await alice.send({ type: "subscribe", columns: [{ cx: 0, cz: 0 }] });
+    alice.take();
+
+    await moveTo(bob, 5.5, 6.5);
+    const join = alice.take();
+    expect(join).toEqual([{ type: "player:join", id: expect.any(Number), username: "bob", pose: pose(5.5, 6.5) }]);
+    const id = (join[0] as Extract<ServerMessage, { type: "player:join" }>).id;
+
+    await moveTo(bob, 7, 6.5);
+    expect(alice.take()).toEqual([{ type: "player:pose", id, pose: pose(7, 6.5) }]);
+    expect(bob.take()).toEqual([]); // bob doesn't see himself
+
+    bob.handle.onClose();
+    expect(alice.take()).toEqual([{ type: "player:leave", id }]);
+    expect(server.playerCount).toBe(0);
+  });
+
+  it("shows players already standing in a column you subscribe to", async () => {
+    const alice = await joined("alice");
+    const bob = await joined("bob");
+    await moveTo(bob, 20, 20); // column 1,1
+    await alice.send({ type: "subscribe", columns: [{ cx: 0, cz: 0 }, { cx: 1, cz: 1 }] });
+    const msgs = alice.take();
+    expect(msgs.filter((m) => m.type === "player:join")).toHaveLength(1);
+
+    await alice.send({ type: "unsubscribe", columns: [{ cx: 1, cz: 1 }] });
+    expect(alice.take()).toMatchObject([{ type: "player:leave" }]);
+  });
+
+  it("treats the same user in two tabs as two players", async () => {
+    const watcher = await joined("watcher");
+    await watcher.send({ type: "subscribe", columns: [{ cx: 0, cz: 0 }] });
+    watcher.take();
+    const tab1 = new FakeClient().connectTo(server);
+    await tab1.send({ type: "hello", username: "alice" });
+    const { token } = tab1.last() as Extract<ServerMessage, { type: "welcome" }>;
+    const tab2 = new FakeClient().connectTo(server);
+    await tab2.send({ type: "hello", token });
+    await moveTo(tab1, 1, 1);
+    await moveTo(tab2, 2, 2);
+    const joins = watcher.take().filter((m) => m.type === "player:join");
+    expect(joins).toHaveLength(2);
+    expect(new Set(joins.map((m) => (m as { id: number }).id)).size).toBe(2);
+  });
+
+  it("drops poses that arrive faster than half the pose interval", async () => {
+    const alice = await joined("alice");
+    const bob = await joined("bob");
+    await alice.send({ type: "subscribe", columns: [{ cx: 0, cz: 0 }] });
+    alice.take();
+    await moveTo(bob, 1, 1);
+    clock += POSE_INTERVAL_MS / 2 - 1;
+    await bob.send({ type: "pose", pose: pose(2, 2) }); // 49 ms after the last accepted one: dropped
+    clock += 1;
+    await bob.send({ type: "pose", pose: pose(3, 3) }); // 50 ms after it: accepted
+    const poses = alice.take().filter((m) => m.type === "player:pose");
+    expect(poses).toHaveLength(1);
+    expect(poses[0]).toMatchObject({ pose: pose(3, 3) });
+  });
+
+  it("requires hello before sending poses", async () => {
+    const c = new FakeClient().connectTo(server);
+    await c.send({ type: "pose", pose: pose(0, 0) });
+    expect(c.last()).toMatchObject({ type: "error", code: "not_authenticated" });
+    expect(server.playerCount).toBe(0);
   });
 });

@@ -15,6 +15,7 @@ import {
   MAX_COLUMNS_PER_MESSAGE,
   WS_PATH,
   type ClientMessage,
+  type Pose,
   type PublicUser,
   type ServerMessage,
 } from "@/shared/protocol";
@@ -249,6 +250,11 @@ export class GameSocket {
 
   delete(pos: VoxelPos) {
     this.#send({ type: "delete", ...pos });
+  }
+
+  /** Sends the camera pose. Dropped while not logged in (callers keep sending). */
+  pose(pose: Pose) {
+    if (this.#status === "ready") this.#send({ type: "pose", pose });
   }
 
   // --- Sending ------------------------------------------------------------------

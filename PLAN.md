@@ -91,7 +91,9 @@ Client → server: `hello {token?, username?}`, `subscribe {columns[]}`, `unsubs
 `place {x,y,z,color}`, `delete {x,y,z}`, `pose {position, rotation}` (throttled, only when moved).
 
 Server → client: `welcome {user, token?}`, `error {code, message}`, `chunk {key, voxels}`,
-`voxel {action, x,y,z,color?, by}`, `cooldown {until}`, `player:join|pose|leave` (only for players near you).
+`voxel {action, x,y,z,color?, by}`, `cooldown {until}`, `player:join {id, username, pose}`, `player:pose {id, pose}`,
+`player:leave {id}` (only for players whose camera is in a column you're subscribed to; `id` is per connection,
+so one user in two tabs is two players).
 
 All messages are JSON to start, validated with zod. Binary chunk snapshots can be added later if bandwidth matters.
 
@@ -129,7 +131,7 @@ so you can review, try it, and merge before the next one starts.
 | 3 | ✅ Done | `feature/persistence` | Drizzle + SQLite schema, migrations, users/tokens, voxels + event log | World and usernames survive a server restart |
 | 4 | ✅ Done | `feature/3d-world` | Three.js scene in a client component, fly/orbit controls, chunk renderer (main thread first), ghost cube, place/delete, palette HUD | Playable single-player-feel world backed by the server |
 | 5 | ✅ Done | `feature/chunk-streaming` | Mesher Web Worker, view-distance subscribe/unload, floating origin | Smooth FPS while flying across many chunks |
-| 6 | | `feature/presence` | Player avatars + name labels, throttled pose sync, nearby-only | See other players move in real time |
+| 6 | ✅ Done | `feature/presence` | Player avatars + name labels, throttled pose sync, nearby-only | See other players move in real time |
 | 7 | | `feature/map` | `/map` (or side panel) with OpenLayers: OSM base, voxel overlay (worker-rasterised tiles), player markers, click-to-teleport, "go to my location" | Map and 3D world show the same place |
 | 8 | | `feature/ar` | WebXR AR session: GPS + compass anchoring, hit-test reticle, place/delete in AR, dom-overlay HUD, non-AR fallback | Place a voxel in AR on the S26 and see it appear in the browser |
 | 9 | | `feature/pwa` | Manifest, icons, service worker (app-shell cache, offline page), install prompt | Lighthouse PWA checks pass; installable on Android |
