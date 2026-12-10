@@ -1,13 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { CHUNK_VOLUME, localIndex } from "@/shared/chunks";
-import { FACES, meshChunk, PALETTE_LINEAR } from "./mesher";
+import { FACES, meshChunk, PADDED_SIZE, PADDED_VOLUME, paddedIndex, PALETTE_LINEAR } from "./mesher";
 
-const empty = () => 0;
-const solid = () => 1;
+const S = PADDED_SIZE - 2;
 
-function chunkWith(cells: [number, number, number, number][]) {
-  const data = new Uint8Array(CHUNK_VOLUME);
-  for (const [lx, ly, lz, value] of cells) data[localIndex({ lx, ly, lz })] = value;
+/** A padded chunk with the given cells set; coordinates may be -1..16 (border). */
+function paddedWith(cells: [number, number, number, number][]) {
+  const data = new Uint8Array(PADDED_VOLUME);
+  for (const [lx, ly, lz, value] of cells) data[paddedIndex(lx, ly, lz)] = value;
+  return data;
+}
+
+/** Fills the inside of the chunk (not the border). */
+function fillInside(data: Uint8Array, value: (lx: number, ly: number, lz: number) => number) {
+  for (let ly = 0; ly < S; ly++)
+    for (let lz = 0; lz < S; lz++) for (let lx = 0; lx < S; lx++) data[paddedIndex(lx, ly, lz)] = value(lx, ly, lz);
   return data;
 }
 
@@ -27,54 +33,74 @@ describe("FACES table", () => {
   });
 });
 
+describe("paddedIndex", () => {
+  it("maps -1..16 on every axis onto 0..PADDED_VOLUME-1 without overlap", () => {
+    const seen = new Set<number>();
+    for (let y = -1; y <= S; y++)
+      for (let z = -1; z <= S; z++) for (let x = -1; x <= S; x++) seen.add(paddedIndex(x, y, z));
+    expect(seen.size).toBe(PADDED_VOLUME);
+    expect(Math.min(...seen)).toBe(0);
+    expect(Math.max(...seen)).toBe(PADDED_VOLUME - 1);
+  });
+});
+
 describe("meshChunk", () => {
+  it("rejects input of the wrong size", () => {
+    expect(() => meshChunk(new Uint8Array(16 ** 3))).toThrow(RangeError);
+  });
+
   it("produces nothing for an empty chunk", () => {
-    const m = meshChunk(new Uint8Array(CHUNK_VOLUME), empty);
+    const m = meshChunk(new Uint8Array(PADDED_VOLUME));
     expect(m.positions.length).toBe(0);
     expect(m.indices.length).toBe(0);
   });
 
+  it("ignores filled border cells (they belong to neighbours)", () => {
+    expect(faceCount(meshChunk(paddedWith([[-1, 3, 3, 1], [16, 3, 3, 1], [3, 16, 3, 1]])))).toBe(0);
+  });
+
   it("emits 6 faces for a lone voxel, positioned at its cell", () => {
-    const m = meshChunk(chunkWith([[3, 4, 5, 1]]), empty);
+    const m = meshChunk(paddedWith([[3, 4, 5, 1]]));
     expect(faceCount(m)).toBe(6);
     expect(m.positions.length).toBe(6 * 4 * 3);
     const xs = m.positions.filter((_, i) => i % 3 === 0);
-    expect(Math.min(...xs)).toBe(3);
-    expect(Math.max(...xs)).toBe(4);
+    const ys = m.positions.filter((_, i) => i % 3 === 1);
+    const zs = m.positions.filter((_, i) => i % 3 === 2);
+    expect([Math.min(...xs), Math.max(...xs)]).toEqual([3, 4]);
+    expect([Math.min(...ys), Math.max(...ys)]).toEqual([4, 5]);
+    expect([Math.min(...zs), Math.max(...zs)]).toEqual([5, 6]);
   });
 
   it("culls faces between touching voxels", () => {
-    const m = meshChunk(chunkWith([[0, 0, 0, 1], [1, 0, 0, 1]]), empty);
+    const m = meshChunk(paddedWith([[0, 0, 0, 1], [1, 0, 0, 1]]));
     expect(faceCount(m)).toBe(10); // 12 minus the 2 shared ones
   });
 
-  it("culls border faces using the neighbour lookup", () => {
+  it("culls border faces using the padding", () => {
     // Corner voxel touching three chunk borders.
-    expect(faceCount(meshChunk(chunkWith([[0, 0, 0, 1]]), empty))).toBe(6);
-    expect(faceCount(meshChunk(chunkWith([[0, 0, 0, 1]]), solid))).toBe(3);
+    expect(faceCount(meshChunk(paddedWith([[0, 0, 0, 1]])))).toBe(6);
+    expect(faceCount(meshChunk(paddedWith([[0, 0, 0, 1], [-1, 0, 0, 1], [0, -1, 0, 1], [0, 0, -1, 1]])))).toBe(3);
+    // Opposite corner, high-side borders.
+    expect(faceCount(meshChunk(paddedWith([[15, 15, 15, 1], [16, 15, 15, 1], [15, 16, 15, 1], [15, 15, 16, 1]])))).toBe(3);
   });
 
   it("only draws the outer shell of a full chunk", () => {
-    const m = meshChunk(new Uint8Array(CHUNK_VOLUME).fill(1), empty);
+    const m = meshChunk(fillInside(new Uint8Array(PADDED_VOLUME), () => 1));
     expect(faceCount(m)).toBe(6 * 16 * 16);
     expect(m.indices).toBeInstanceOf(Uint16Array); // 6144 vertices fit
   });
 
   it("fits the worst case (a checkerboard) in 16-bit indices", () => {
     // Every filled cell shows all 6 faces -> 2048 · 24 = 49,152 vertices.
-    const data = new Uint8Array(CHUNK_VOLUME);
-    for (let i = 0; i < CHUNK_VOLUME; i++) {
-      const lx = i % 16, lz = Math.floor(i / 16) % 16, ly = Math.floor(i / 256);
-      if ((lx + ly + lz) % 2 === 0) data[i] = 1;
-    }
-    const m = meshChunk(data, empty);
+    const data = fillInside(new Uint8Array(PADDED_VOLUME), (x, y, z) => ((x + y + z) % 2 === 0 ? 1 : 0));
+    const m = meshChunk(data);
     expect(faceCount(m)).toBe(2048 * 6);
     expect(m.positions.length / 3).toBeLessThanOrEqual(0xffff);
     expect(Math.max(...m.indices)).toBe(m.positions.length / 3 - 1);
   });
 
   it("colours vertices with the palette colour times the face shade", () => {
-    const m = meshChunk(chunkWith([[0, 0, 0, 5]]), empty); // colour index 4
+    const m = meshChunk(paddedWith([[0, 0, 0, 5]])); // colour index 4
     const [r, g, b] = PALETTE_LINEAR[4];
     const topFace = FACES.findIndex((f) => f.dir[1] === 1);
     const firstVertexOfTop = topFace * 4 * 3;

@@ -7,6 +7,7 @@ import { chunkOrigin, parseChunkKey } from "@/shared/chunks";
 import type { VoxelPos } from "@/shared/coords";
 import type { ClientWorld } from "./world/ClientWorld";
 import { meshChunk } from "./world/mesher";
+import { padChunk } from "./world/padding";
 
 export class ChunkMeshes {
   readonly group = new THREE.Group();
@@ -62,11 +63,7 @@ export class ChunkMeshes {
 
     const chunk = parseChunkKey(key);
     const o = chunkOrigin(chunk);
-    const mesh = meshChunk(data, (lx, ly, lz) => {
-      const y = o.y + ly;
-      if (y < 0) return 1; // treat below-ground as solid: no bottom faces on the ground
-      return this.world.cell({ x: o.x + lx, y, z: o.z + lz });
-    });
+    const mesh = meshChunk(padChunk(chunk, (k) => this.world.chunk(k)));
 
     if (mesh.indices.length === 0) return this.#remove(key);
 

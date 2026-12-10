@@ -1,6 +1,11 @@
 /**
- * Turns one chunk into triangle data. Pure function, no Three.js, so it can be
- * unit-tested and moved into a Web Worker (Phase 5).
+ * Turns one chunk into triangle data. Pure function, no Three.js and no DOM,
+ * so it is unit-tested directly and runs inside the mesher Web Worker.
+ *
+ * Input is a *padded* chunk: the chunk's 16³ cells plus a 1-cell border taken
+ * from the neighbouring chunks (see padding.ts). The border lets the mesher
+ * decide whether a face on the chunk's edge is hidden without asking anyone,
+ * which is what makes it possible to run it in a worker.
  *
  * Face culling: a face is only emitted when the neighbouring cell is empty, so
  * a solid 16³ block has 6·16² faces instead of 6·16³.
@@ -20,11 +25,19 @@ export interface MeshData {
   indices: Uint16Array;
 }
 
+const S = CHUNK_SIZE;
+
+/** Edge length of a padded chunk: the chunk plus one cell on every side. */
+export const PADDED_SIZE = S + 2;
+export const PADDED_VOLUME = PADDED_SIZE ** 3;
+
 /**
- * Cell lookup for positions just outside the chunk (one of lx/ly/lz is -1 or
- * CHUNK_SIZE). Return 0 for empty. Used to cull faces at chunk borders.
+ * Index into a padded chunk. Local coordinates run from -1 to CHUNK_SIZE
+ * (inclusive); same x-then-z-then-y layout as normal chunk data.
  */
-export type NeighbourLookup = (lx: number, ly: number, lz: number) => number;
+export function paddedIndex(lx: number, ly: number, lz: number): number {
+  return lx + 1 + (lz + 1) * PADDED_SIZE + (ly + 1) * PADDED_SIZE * PADDED_SIZE;
+}
 
 interface Face {
   dir: [number, number, number];
@@ -42,6 +55,9 @@ export const FACES: Face[] = [
   { dir: [0, 0, -1], corners: [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]], shade: 0.65 },
 ];
 
+/** How far the neighbour in each face direction is, in padded-array steps. */
+const FACE_OFFSETS = FACES.map(({ dir: [dx, dy, dz] }) => dx + dz * PADDED_SIZE + dy * PADDED_SIZE * PADDED_SIZE);
+
 /** sRGB (0..1) -> linear, which is what Three.js expects for vertex colours. */
 function srgbToLinear(c: number) {
   return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
@@ -53,13 +69,10 @@ export const PALETTE_LINEAR: [number, number, number][] = PALETTE.map(({ hex }) 
   return [srgbToLinear(((n >> 16) & 255) / 255), srgbToLinear(((n >> 8) & 255) / 255), srgbToLinear((n & 255) / 255)];
 });
 
-const S = CHUNK_SIZE;
-
-export function meshChunk(data: Uint8Array, neighbour: NeighbourLookup): MeshData {
-  const cellAt = (lx: number, ly: number, lz: number) =>
-    lx >= 0 && lx < S && ly >= 0 && ly < S && lz >= 0 && lz < S
-      ? data[lx + lz * S + ly * S * S]
-      : neighbour(lx, ly, lz);
+export function meshChunk(padded: Uint8Array): MeshData {
+  if (padded.length !== PADDED_VOLUME) {
+    throw new RangeError(`Expected a padded chunk of ${PADDED_VOLUME} cells, got ${padded.length}`);
+  }
 
   const positions: number[] = [];
   const normals: number[] = [];
@@ -69,13 +82,15 @@ export function meshChunk(data: Uint8Array, neighbour: NeighbourLookup): MeshDat
   for (let ly = 0; ly < S; ly++) {
     for (let lz = 0; lz < S; lz++) {
       for (let lx = 0; lx < S; lx++) {
-        const cell = data[lx + lz * S + ly * S * S];
+        const i = paddedIndex(lx, ly, lz);
+        const cell = padded[i];
         if (cell === 0) continue;
         const [r, g, b] = PALETTE_LINEAR[cell - 1];
 
-        for (const face of FACES) {
+        for (let f = 0; f < FACES.length; f++) {
+          if (padded[i + FACE_OFFSETS[f]] !== 0) continue; // hidden by a neighbour
+          const face = FACES[f];
           const [dx, dy, dz] = face.dir;
-          if (cellAt(lx + dx, ly + dy, lz + dz) !== 0) continue; // hidden
 
           const base = positions.length / 3;
           for (const [cx, cy, cz] of face.corners) {
