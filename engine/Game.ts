@@ -8,8 +8,7 @@
  * React reads `game.state` (a Store) for the HUD and calls the public methods.
  *
  * In AR the same loop runs, with three differences: the camera is the phone,
- * the aim is the screen centre (voxels first, else the real surface found by
- * the hit test), and a tap on the screen places or deletes.
+ * the aim is the screen centre (a voxel, else the measured floor), and a tap on the screen places or deletes.
  */
 import { voxelToColumn } from "@/shared/chunks";
 import { CHUNK_SIZE } from "@/shared/world";
@@ -58,7 +57,7 @@ export interface ARState {
   supported: boolean;
   /** An AR session is running. */
   active: boolean;
-  /** Hint or problem to show, e.g. "Point at the floor". */
+  /** Hint or problem to show, e.g. "Point at the floor" or "Scanning the floor". */
   message: string | null;
   /** GPS accuracy in metres. */
   accuracy: number | null;
@@ -218,6 +217,11 @@ export class Game {
   /** Turns the AR world by `degrees` around the player (positive = counter-clockwise). */
   rotateAR(degrees: number) {
     this.#ar?.rotate(degrees);
+  }
+
+  /** Forgets the measured floor height and measures it again. */
+  rescanFloorAR() {
+    this.#ar?.rescanFloor();
   }
 
   /** Re-anchors the AR world from a new GPS fix and compass heading. */
@@ -394,14 +398,16 @@ export class Game {
    */
   #aimAR(frame: XRFrame): VoxelPos | null {
     const ar = this.#ar!;
-    const surface = ar.update(frame);
-    const anchor = ar.anchor;
+    const { floor, trackingLost } = ar.update(frame);
     const mode = this.state.get().mode;
-    const target = anchor && arTarget(mode, anchor, this.#engine.origin, this.#engine.raycastCenter(), surface);
+    // `floor` is null until the floor height is confirmed (voxel aiming works regardless).
+    const target =
+      ar.anchor && !trackingLost ? arTarget(mode, this.#engine.origin, this.#engine.raycastCenter(), floor) : null;
     this.#arTarget = target;
 
+    // The session's own hints (GPS, compass, scanning, tracking) come first.
     const aimHint = mode === "place" ? "Point at the floor" : "Point at a voxel";
-    this.#setAR({ message: this.#arStatus?.message ?? (anchor && !target ? aimHint : null) });
+    this.#setAR({ message: this.#arStatus?.message ?? (ar.anchor && !target ? aimHint : null) });
     return target;
   }
 

@@ -45,7 +45,7 @@
  *
  * Plain numbers only (no DOM, no three.js), so it is easy to test.
  */
-import { isValidVoxelPos, lonLatToMercator, metresPerVoxel, type LonLat, type VoxelPos } from "@/shared/coords";
+import { lonLatToMercator, metresPerVoxel, type LonLat, type VoxelPos } from "@/shared/coords";
 
 export interface Vec3 {
   x: number;
@@ -217,16 +217,4 @@ export function rotateAnchor(anchor: Anchor, degrees: number, pivot: { x: number
     yaw,
     center: { x: fixed.x - back.x / anchor.scale, z: fixed.z - back.z / anchor.scale },
   };
-}
-
-/**
- * The voxel to place when the screen-centre ray hits a real surface (and no
- * voxel is in front of it): the cell the hit point falls in. Floors are
- * measured a few centimetres off, so a hit just below y = 0 still means the
- * ground layer (y is clamped to at least 0).
- */
-export function surfaceTarget(anchor: Anchor, point: Vec3): VoxelPos | null {
-  const v = xrToVoxel(anchor, point);
-  const target = { x: Math.floor(v.x) + 0, y: Math.max(0, Math.floor(v.y)), z: Math.floor(v.z) + 0 };
-  return isValidVoxelPos(target) ? target : null;
 }

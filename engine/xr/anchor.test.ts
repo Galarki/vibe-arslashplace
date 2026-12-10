@@ -7,7 +7,6 @@ import {
   createAnchor,
   lonLatToWorld,
   rotateAnchor,
-  surfaceTarget,
   voxelToXr,
   worldTransform,
   wrapDegrees,
@@ -304,43 +303,5 @@ describe("rotateAnchor", () => {
     expect(back.yaw).toBeCloseTo(a.yaw, 12);
     expect(back.center.x).toBeCloseTo(a.center.x, 6);
     expect(back.center.z).toBeCloseTo(a.center.z, 6);
-  });
-});
-
-describe("surfaceTarget (real-world hit -> voxel to place)", () => {
-  const a = anchorAt(0);
-  const gpsCell = lonLatToVoxel(DAM);
-
-  it("places in the ground-layer cell under a floor hit", () => {
-    // Floor right at the XR origin: the GPS voxel.
-    expect(surfaceTarget(a, { x: 0, y: 0, z: 0 })).toEqual({ x: gpsCell.x, y: 0, z: gpsCell.z });
-  });
-
-  it("clamps floor hits slightly below y = 0 to the ground layer", () => {
-    expect(surfaceTarget(a, { x: 0, y: -0.04, z: 0 })!.y).toBe(0);
-    expect(surfaceTarget(a, { x: 0, y: 0.03, z: 0 })!.y).toBe(0);
-  });
-
-  it("finds the right cell further away, with the yaw applied", () => {
-    // yaw 0: XR -Z is north. Two voxels north and one east of the GPS point.
-    const s = a.scale;
-    const center = lonLatToWorld(DAM);
-    const expected = {
-      x: Math.floor(center.x + 1),
-      y: 0,
-      z: Math.floor(center.z - 2),
-    };
-    expect(surfaceTarget(a, { x: 1 * s, y: 0, z: -2 * s })).toEqual(expected);
-    // Turned 90° counter-clockwise: XR -Z is now east. Same real spot seen in XR: rotate the offset.
-    const b = anchorAt(90);
-    expect(surfaceTarget(b, { x: -2 * s, y: 0, z: -1 * s })).toEqual(expected);
-  });
-
-  it("stacks on raised surfaces (a table one voxel up)", () => {
-    expect(surfaceTarget(a, { x: 0, y: a.scale * 1.2, z: 0 })!.y).toBe(1);
-  });
-
-  it("refuses targets above the build limit", () => {
-    expect(surfaceTarget(a, { x: 0, y: 1000, z: 0 })).toBeNull();
   });
 });

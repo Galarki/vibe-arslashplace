@@ -1,7 +1,23 @@
 /**
- * One WebXR "immersive-ar" session on a phone: starting and ending it, the
- * hit-test reticle on real surfaces, taps, and anchoring the voxel world with
+ * One WebXR "immersive-ar" session on a phone: starting and ending it, finding
+ * the real floor, the reticle on it, taps, and anchoring the voxel world with
  * GPS + compass (the maths is in anchor.ts).
+ *
+ * The floor, step by step:
+ *  1. The hit test (planes only: feature points are what go wrong in low
+ *     light) is cast along the viewer's forward ray. It returns *every*
+ *     surface the ray crosses: a table, the floor under it, a wall...
+ *  2. Every result's height and normal go to a FloorEstimator (floor.ts),
+ *     which ignores walls and slopes and settles on the lowest surface seen
+ *     often enough. That is the floor.
+ *  3. Only once it is confirmed can the player aim at the floor. The aim is
+ *     then simply the centre ray meeting the plane at that height (aim.ts);
+ *     the raw hit points are never used for placing, so tables and walls
+ *     never get voxels.
+ *  4. The anchor's floorY follows the estimate, so voxel layer 0 sits on it.
+ *
+ * Tracking: when the pose is only "emulated" (the phone lost its position,
+ * e.g. in the dark), nothing can be placed until it recovers.
  *
  * Anchoring, step by step:
  *  1. Watch GPS until a fix is accurate enough (or we've waited long enough).
@@ -29,7 +45,8 @@ import {
   yawFromHeadings,
   type Anchor,
 } from "./anchor";
-import type { SurfaceHit } from "./aim";
+import { aimAtFloor, type FloorHit } from "./aim";
+import { FloorEstimator, upAxis } from "./floor";
 import {
   betterFix,
   fixReady,
@@ -39,6 +56,14 @@ import {
   type GpsWatch,
   type OrientationSample,
 } from "./sensors";
+
+/** What one frame of AR tells the game. */
+export interface ARFrameInfo {
+  /** The centre ray's point on the floor plane, or null (floor unknown, looking up, too far, no tracking). */
+  floor: FloorHit | null;
+  /** The phone has lost its position: ignore the aim until it recovers. */
+  trackingLost: boolean;
+}
 
 /** What the HUD shows about the session. */
 export interface ARStatus {
@@ -63,6 +88,13 @@ export interface ARHandlers {
 
 /** Elements matching this inside the overlay are UI: tapping them must not place voxels. */
 export const AR_UI_SELECTOR = "[data-ar-ui]";
+
+/** The anchor follows the floor estimate once it differs by more than this (metres). */
+const FLOOR_UPDATE_M = 0.02;
+
+/** Hint while the floor height isn't known: it is measured from what the camera sees. */
+const SCANNING_HINT = "Scanning the floor: point at it and move slowly";
+const TRACKING_LOST_HINT = "Tracking lost: move slowly, more light helps";
 
 /** Compass/XR heading differences averaged for the yaw (~0.5 s at 60 fps). */
 const HEADING_SAMPLES = 30;
@@ -98,8 +130,7 @@ export class ARSession {
       await engine.enterXR(session);
       // Hit tests along the viewer's forward ray = through the screen centre.
       const viewer = await session.requestReferenceSpace("viewer");
-      const hitTest = await session.requestHitTestSource?.({ space: viewer });
-      if (!hitTest) throw new Error("This device can't detect surfaces");
+      const hitTest = await requestPlaneHitTest(session, viewer);
       return new ARSession(engine, session, hitTest, overlay, handlers);
     } catch (err) {
       await session.end().catch(() => {}); // also makes the engine leave AR
@@ -108,7 +139,8 @@ export class ARSession {
   }
 
   #anchor: Anchor | null = null;
-  #surface: SurfaceHit | null = null;
+  readonly #floor = new FloorEstimator();
+  #trackingLost = false;
   readonly #reticle: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
   readonly #gps: GpsWatch;
   readonly #stopCompass: () => void;
@@ -162,15 +194,23 @@ export class ARSession {
 
   /**
    * Call once per XR frame, after the engine has updated the camera. Runs the
-   * hit test and anchoring, and returns the real surface under the screen
-   * centre (null if none).
+   * floor measurement and anchoring, and returns where the screen centre
+   * meets the floor.
    */
-  update(frame: XRFrame): SurfaceHit | null {
+  update(frame: XRFrame): ARFrameInfo {
     const now = performance.now();
-    this.#surface = this.#hitTest(frame);
+    this.#measureFloor(frame);
     if (this.#anchoring) this.#anchorStep(now);
+    this.#syncFloor();
+    const floor = this.#floorUnderCrosshair();
+    this.#showReticle(floor);
     this.#publish(now);
-    return this.#surface;
+    return { floor, trackingLost: this.#trackingLost };
+  }
+
+  /** "Re-scan floor": forget the measured height and measure again (e.g. it was wrong). */
+  rescanFloor() {
+    this.#floor.reset();
   }
 
   /** Turns the world by `degrees` (positive = counter-clockwise) around the player. */
@@ -203,15 +243,42 @@ export class ARSession {
 
   // --- internals ----------------------------------------------------------------
 
-  #hitTest(frame: XRFrame): SurfaceHit | null {
+  /**
+   * Feeds every hit-test result to the floor estimator. Not just the first:
+   * with a table above the floor, the ray crosses both and the estimator
+   * needs to see the lower one too. Pose orientation says which way the
+   * surface faces, so walls drop out there (the hit pose's +Y is its normal).
+   */
+  #measureFloor(frame: XRFrame) {
     const space = this.engine.renderer.xr.getReferenceSpace();
-    const pose = space && frame.getHitTestResults(this.hitTest)[0]?.getPose(space);
-    this.#reticle.visible = !!pose && !!this.#anchor;
-    if (!pose) return null;
-    this.#reticle.matrix.fromArray(pose.transform.matrix);
-    const { x, y, z } = pose.transform.position;
-    const point = { x, y, z };
-    return { point, distance: this.engine.camera.position.distanceTo(new THREE.Vector3(x, y, z)) };
+    if (!space) return;
+    // "Emulated" means the phone guesses its position (tracking lost): poses are unreliable then.
+    this.#trackingLost = frame.getViewerPose(space)?.emulatedPosition === true;
+    if (this.#trackingLost) return;
+    for (const result of frame.getHitTestResults(this.hitTest)) {
+      const pose = result.getPose(space);
+      if (pose) this.#floor.add(pose.transform.position.y, upAxis(pose.transform.orientation));
+    }
+  }
+
+  /** Keeps the anchor's floor height (voxel layer 0) on the estimate, once it has moved noticeably. */
+  #syncFloor() {
+    const height = this.#floor.height;
+    if (!this.#anchor || height === null || Math.abs(height - this.#anchor.floorY) <= FLOOR_UPDATE_M) return;
+    this.#anchor = { ...this.#anchor, floorY: height };
+    this.handlers.onAnchor(this.#anchor);
+  }
+
+  /** Where the centre ray meets the floor plane. Needs a confirmed floor and working tracking. */
+  #floorUnderCrosshair(): FloorHit | null {
+    if (!this.#anchor || this.#floor.height === null || this.#trackingLost) return null;
+    return aimAtFloor(this.#anchor, this.engine.centerRay());
+  }
+
+  /** The ring lies flat on the floor where the crosshair meets it. */
+  #showReticle(floor: FloorHit | null) {
+    this.#reticle.visible = floor !== null;
+    if (floor) this.#reticle.matrix.makeTranslation(floor.point.x, floor.point.y + 0.002, floor.point.z);
   }
 
   /** The camera's heading in XR space, and its compass heading if a fresh reading exists. */
@@ -246,7 +313,7 @@ export class ARSession {
       this.#note = "No compass reading: line the world up with the rotate buttons";
     }
 
-    this.#anchor = createAnchor(a.fix!.lonLat, yaw);
+    this.#anchor = createAnchor(a.fix!.lonLat, yaw, this.#floor.height ?? 0);
     this.#anchoring = null;
     this.handlers.onAnchor(this.#anchor);
   }
@@ -261,6 +328,10 @@ export class ARSession {
       message = "Finding your GPS position…";
     } else if (a) {
       message = this.#headings(now).xr === null ? "Point the phone ahead to read the compass" : "Reading the compass…";
+    } else if (this.#trackingLost) {
+      message = TRACKING_LOST_HINT;
+    } else if (this.#floor.height === null) {
+      message = SCANNING_HINT;
     } else if (this.#note) {
       message = this.#note;
     }
@@ -285,7 +356,7 @@ export class ARSession {
   }
 
   #onSelect = () => {
-    if (this.#anchor) this.handlers.onSelect();
+    if (this.#anchor && !this.#trackingLost) this.handlers.onSelect();
   };
 
   #onBeforeSelect = (e: Event) => {
@@ -308,4 +379,22 @@ export class ARSession {
     this.#reticle.material.dispose();
     this.handlers.onEnd();
   };
+}
+
+/**
+ * A hit-test source along the viewer's forward ray (through the screen
+ * centre), for planes only: feature points ("point") are what go wrong in
+ * low light. If the browser refuses that option, use the defaults and say so.
+ */
+async function requestPlaneHitTest(session: XRSession, space: XRReferenceSpace): Promise<XRHitTestSource> {
+  if (!session.requestHitTestSource) throw new Error("This device can't detect surfaces");
+  let source: XRHitTestSource | undefined;
+  try {
+    source = await session.requestHitTestSource({ space, entityTypes: ["plane"] });
+  } catch (err) {
+    console.warn("Plane-only hit testing isn't available, using the default hit test", err);
+  }
+  source ??= await session.requestHitTestSource({ space });
+  if (!source) throw new Error("This device can't detect surfaces");
+  return source;
 }

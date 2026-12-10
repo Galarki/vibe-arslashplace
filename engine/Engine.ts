@@ -213,6 +213,17 @@ export class Engine {
   }
 
   /**
+   * The ray from the camera through the middle of the view, in scene space.
+   * In AR that is XR space (metres), whatever the voxel world is doing.
+   */
+  centerRay(): { origin: Vec3; direction: Vec3 } {
+    this.camera.updateMatrixWorld();
+    this.#raycaster.setFromCamera(new THREE.Vector2(0, 0), this.camera);
+    const { origin, direction } = this.#raycaster.ray;
+    return { origin: { x: origin.x, y: origin.y, z: origin.z }, direction: { x: direction.x, y: direction.y, z: direction.z } };
+  }
+
+  /**
    * Scales, turns and moves the world group (see xr/anchor.ts worldTransform).
    * Only used in AR; leaving AR resets it.
    */
