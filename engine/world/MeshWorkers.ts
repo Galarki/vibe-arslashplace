@@ -129,8 +129,10 @@ export function createMesher(): Mesher {
   try {
     return new WorkerMesher(
       count,
-      // The bundler (Turbopack) spots this exact pattern and builds the worker file.
-      () => new Worker(new URL("../../workers/mesher.worker.ts", import.meta.url), { type: "module" }),
+      // Turbopack spots this exact pattern and bundles the worker file. It
+      // always starts it as a classic worker, so `{ type: "module" }` would
+      // be ignored and is left out.
+      () => new Worker(new URL("../../workers/mesher.worker.ts", import.meta.url)),
     );
   } catch (err) {
     console.error("Could not start mesher workers, meshing on the main thread", err);
