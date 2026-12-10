@@ -16,7 +16,29 @@ export default function GameView() {
     const instance = new Game(canvasRef.current!, { spawn, socketUrl: defaultSocketUrl() });
     // The Game is created imperatively (it owns WebGL), then handed to the HUD.
     setGame(instance);
-    return () => instance.dispose();
+
+    // Leaving the page (e.g. through the Map link) can keep it frozen in the
+    // browser's back/forward cache with its WebSocket still open, so everyone
+    // would keep seeing us standing there. Stop the game when that happens,
+    // and start afresh if the page is brought back.
+    let disposed = false;
+    const dispose = () => {
+      if (!disposed) instance.dispose();
+      disposed = true;
+    };
+    const onPageHide = (e: PageTransitionEvent) => {
+      if (e.persisted) dispose();
+    };
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) location.reload();
+    };
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
+      dispose();
+    };
   }, []);
 
   return (
