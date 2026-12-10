@@ -18,6 +18,8 @@ import { ColumnTracker } from "./ColumnTracker";
 import { Engine } from "./Engine";
 import { Ghost } from "./Ghost";
 import { pickTarget, type PickMode } from "./picking";
+import { PlayerAvatars } from "./PlayerAvatars";
+import { cameraPose, PoseThrottle } from "./pose";
 import { ClientWorld } from "./world/ClientWorld";
 import { createMesher, type Mesher } from "./world/MeshWorkers";
 
@@ -38,6 +40,8 @@ export interface GameState {
   /** Latest server error, shown briefly as a toast. */
   error: { message: string; at: number } | null;
   stats: { chunks: number; columns: number; pending: number; fps: number };
+  /** Other players currently in view. */
+  players: number;
 }
 
 export interface GameOptions {
@@ -53,6 +57,8 @@ export class Game {
   readonly #mesher: Mesher;
   readonly #meshes: ChunkMeshes;
   readonly #ghost: Ghost;
+  readonly #avatars: PlayerAvatars;
+  readonly #poseThrottle = new PoseThrottle();
   readonly #socket: GameSocket;
   readonly #columns = new ColumnTracker(VIEW_RADIUS, UNLOAD_RADIUS);
   readonly #canvas: HTMLCanvasElement;
@@ -76,6 +82,7 @@ export class Game {
       target: { voxel: origin, lonLat: spawn },
       error: null,
       stats: { chunks: 0, columns: 0, pending: 0, fps: 0 },
+      players: 0,
     });
 
     this.#engine = new Engine(canvas, origin);
@@ -83,11 +90,13 @@ export class Game {
     this.#mesher = createMesher();
     this.#meshes = new ChunkMeshes(this.#world, this.#mesher, origin);
     this.#ghost = new Ghost(origin);
-    this.#engine.scene.add(this.#meshes.group, this.#ghost.object);
-    this.#engine.onFrame(() => this.#frame());
+    this.#avatars = new PlayerAvatars(origin);
+    this.#engine.scene.add(this.#meshes.group, this.#ghost.object, this.#avatars.group);
+    this.#engine.onFrame((dt) => this.#frame(dt));
     this.#engine.onRebase((o) => {
       this.#meshes.setOrigin(o);
       this.#ghost.setOrigin(o);
+      this.#avatars.setOrigin(o);
     });
 
     this.#socket = new GameSocket({ url: socketUrl });
@@ -120,6 +129,7 @@ export class Game {
     this.#meshes.dispose();
     this.#mesher.dispose();
     this.#ghost.dispose();
+    this.#avatars.dispose();
     this.#engine.dispose();
   }
 
@@ -128,7 +138,16 @@ export class Game {
   #listen() {
     const s = this.#socket;
     this.#cleanup.push(
-      s.onStatus((status) => this.state.set({ status })),
+      s.onStatus((status) => {
+        this.state.set({ status });
+        // A new connection starts with nobody in view, and the server needs
+        // our pose again, even if we haven't moved.
+        this.#avatars.clear();
+        this.#poseThrottle.reset();
+      }),
+      s.on("player:join", (m) => this.#avatars.join(m.id, m.username, m.pose)),
+      s.on("player:pose", (m) => this.#avatars.move(m.id, m.pose)),
+      s.on("player:leave", (m) => this.#avatars.leave(m.id)),
       s.on("welcome", (m) => this.state.set({ username: m.user.username })),
       // Columns and voxels we no longer want can still arrive: the server may
       // have sent them before it saw our unsubscribe, and it always echoes our
@@ -151,7 +170,7 @@ export class Game {
 
   // --- Per frame --------------------------------------------------------------------
 
-  #frame() {
+  #frame(dt: number) {
     // Load/unload columns as the camera target moves.
     const target = this.#engine.targetVoxel();
     const change = this.#columns.update(voxelToColumn(target));
@@ -164,11 +183,22 @@ export class Game {
 
     this.#meshes.update();
     this.#engine.setPickTargets(this.#meshes.meshes);
+    this.#avatars.update(dt, this.#engine.camera.position);
+    this.#sendPose();
 
     // Re-aim the ghost every frame: the world under the cursor may have changed.
     this.#ghost.show(this.#hover ? this.#pick(this.#hover.x, this.#hover.y) : null, this.state.get().mode, this.state.get().color);
 
     this.#updateStats();
+  }
+
+  /** Tells the server where our camera is (throttled, only when it moved). */
+  #sendPose() {
+    if (this.state.get().status !== "ready") return;
+    const { camera, origin } = this.#engine;
+    const pose = cameraPose(camera.position, camera.quaternion.toArray() as [number, number, number, number], origin);
+    const toSend = this.#poseThrottle.poll(performance.now(), pose);
+    if (toSend) this.#socket.pose(toSend);
   }
 
   #updateStats() {
@@ -184,6 +214,7 @@ export class Game {
     if (Object.keys(next).some((k) => next[k as keyof typeof next] !== prev[k as keyof typeof prev])) {
       this.state.set({ stats: next });
     }
+    this.state.set({ players: this.#avatars.count }); // no-op unless it changed
   }
 
   #pick(clientX: number, clientY: number): VoxelPos | null {
