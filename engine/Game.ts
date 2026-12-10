@@ -18,6 +18,7 @@ import { Engine } from "./Engine";
 import { Ghost } from "./Ghost";
 import { pickTarget, type PickMode } from "./picking";
 import { ClientWorld } from "./world/ClientWorld";
+import { createMesher, type Mesher } from "./world/MeshWorkers";
 
 /** Columns loaded around the player (radius in columns of 16 voxels). */
 const VIEW_RADIUS = 5;
@@ -46,6 +47,7 @@ export class Game {
 
   readonly #engine: Engine;
   readonly #world = new ClientWorld();
+  readonly #mesher: Mesher;
   readonly #meshes: ChunkMeshes;
   readonly #ghost: Ghost;
   readonly #socket: GameSocket;
@@ -72,7 +74,8 @@ export class Game {
     });
 
     this.#engine = new Engine(canvas, origin);
-    this.#meshes = new ChunkMeshes(this.#world, origin);
+    this.#mesher = createMesher();
+    this.#meshes = new ChunkMeshes(this.#world, this.#mesher, origin);
     this.#ghost = new Ghost(origin);
     this.#engine.scene.add(this.#meshes.group, this.#ghost.object);
     this.#engine.onFrame(() => this.#frame());
@@ -105,6 +108,7 @@ export class Game {
     this.#cleanup.forEach((fn) => fn());
     this.#socket.close();
     this.#meshes.dispose();
+    this.#mesher.dispose();
     this.#ghost.dispose();
     this.#engine.dispose();
   }
@@ -142,15 +146,16 @@ export class Game {
       this.state.set({ target: { voxel: target, lonLat: voxelToLonLat(target) } });
     }
 
-    const { remaining } = this.#meshes.update();
+    this.#meshes.update();
     this.#engine.setPickTargets(this.#meshes.meshes);
 
     // Re-aim the ghost every frame: the world under the cursor may have changed.
     this.#ghost.show(this.#hover ? this.#pick(this.#hover.x, this.#hover.y) : null, this.state.get().mode, this.state.get().color);
 
     const stats = this.state.get().stats;
-    if (stats.chunks !== this.#meshes.count || stats.pending !== remaining || stats.columns !== this.#columns.loadedCount) {
-      this.state.set({ stats: { chunks: this.#meshes.count, pending: remaining, columns: this.#columns.loadedCount } });
+    const pending = this.#meshes.backlog;
+    if (stats.chunks !== this.#meshes.count || stats.pending !== pending || stats.columns !== this.#columns.loadedCount) {
+      this.state.set({ stats: { chunks: this.#meshes.count, pending, columns: this.#columns.loadedCount } });
     }
   }
 
