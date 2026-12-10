@@ -43,7 +43,8 @@ export default function Hud({ game }: { game: Game }) {
           </div>
         </div>
         <div className={`${panel} hidden px-3 py-2 font-mono text-xs text-zinc-300 sm:block`}>
-          {stats.columns} columns · {stats.chunks} chunks{stats.pending > 0 && ` · ${stats.pending} queued`}
+          {stats.fps} fps · {stats.columns} columns · {stats.chunks} chunks
+          {stats.pending > 0 && ` · ${stats.pending} queued`}
         </div>
       </div>
 

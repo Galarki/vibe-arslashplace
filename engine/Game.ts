@@ -8,6 +8,7 @@
  * React reads `game.state` (a Store) for the HUD and calls the public methods.
  */
 import { voxelToColumn } from "@/shared/chunks";
+import { CHUNK_SIZE } from "@/shared/world";
 import { lonLatToVoxel, voxelToLonLat, type LonLat, type VoxelPos } from "@/shared/coords";
 import { DEFAULT_COLOR, type ColorIndex } from "@/shared/palette";
 import { GameSocket, type SocketStatus } from "@/lib/socket";
@@ -18,9 +19,12 @@ import { Engine } from "./Engine";
 import { Ghost } from "./Ghost";
 import { pickTarget, type PickMode } from "./picking";
 import { ClientWorld } from "./world/ClientWorld";
+import { createMesher, type Mesher } from "./world/MeshWorkers";
 
 /** Columns loaded around the player (radius in columns of 16 voxels). */
 const VIEW_RADIUS = 5;
+/** Columns are dropped only once they're this far away (see ColumnTracker). */
+const UNLOAD_RADIUS = VIEW_RADIUS + 1;
 /** A press that moves less than this many pixels counts as a click, not a drag. */
 const CLICK_SLOP_PX = 6;
 
@@ -33,7 +37,7 @@ export interface GameState {
   target: { voxel: VoxelPos; lonLat: LonLat };
   /** Latest server error, shown briefly as a toast. */
   error: { message: string; at: number } | null;
-  stats: { chunks: number; columns: number; pending: number };
+  stats: { chunks: number; columns: number; pending: number; fps: number };
 }
 
 export interface GameOptions {
@@ -46,16 +50,19 @@ export class Game {
 
   readonly #engine: Engine;
   readonly #world = new ClientWorld();
+  readonly #mesher: Mesher;
   readonly #meshes: ChunkMeshes;
   readonly #ghost: Ghost;
   readonly #socket: GameSocket;
-  readonly #columns = new ColumnTracker(VIEW_RADIUS);
+  readonly #columns = new ColumnTracker(VIEW_RADIUS, UNLOAD_RADIUS);
   readonly #canvas: HTMLCanvasElement;
   readonly #cleanup: (() => void)[] = [];
 
   /** Last mouse position over the canvas (null for touch / when outside). */
   #hover: { x: number; y: number } | null = null;
   #press: { x: number; y: number; id: number } | null = null;
+  /** Frames counted for the FPS readout, and since when. */
+  #fps = { frames: 0, since: performance.now() };
 
   constructor(canvas: HTMLCanvasElement, { spawn, socketUrl }: GameOptions) {
     this.#canvas = canvas;
@@ -68,14 +75,20 @@ export class Game {
       color: DEFAULT_COLOR,
       target: { voxel: origin, lonLat: spawn },
       error: null,
-      stats: { chunks: 0, columns: 0, pending: 0 },
+      stats: { chunks: 0, columns: 0, pending: 0, fps: 0 },
     });
 
     this.#engine = new Engine(canvas, origin);
-    this.#meshes = new ChunkMeshes(this.#world, origin);
+    this.#engine.setViewRange(VIEW_RADIUS * CHUNK_SIZE);
+    this.#mesher = createMesher();
+    this.#meshes = new ChunkMeshes(this.#world, this.#mesher, origin);
     this.#ghost = new Ghost(origin);
     this.#engine.scene.add(this.#meshes.group, this.#ghost.object);
     this.#engine.onFrame(() => this.#frame());
+    this.#engine.onRebase((o) => {
+      this.#meshes.setOrigin(o);
+      this.#ghost.setOrigin(o);
+    });
 
     this.#socket = new GameSocket({ url: socketUrl });
     this.#listen();
@@ -105,6 +118,7 @@ export class Game {
     this.#cleanup.forEach((fn) => fn());
     this.#socket.close();
     this.#meshes.dispose();
+    this.#mesher.dispose();
     this.#ghost.dispose();
     this.#engine.dispose();
   }
@@ -116,8 +130,14 @@ export class Game {
     this.#cleanup.push(
       s.onStatus((status) => this.state.set({ status })),
       s.on("welcome", (m) => this.state.set({ username: m.user.username })),
-      s.on("column", (m) => this.#world.loadColumn(m.cx, m.cz, m.voxels)),
+      // Columns and voxels we no longer want can still arrive: the server may
+      // have sent them before it saw our unsubscribe, and it always echoes our
+      // own edits. Storing those would leak chunks nobody unloads.
+      s.on("column", (m) => {
+        if (this.#columns.has(m)) this.#world.loadColumn(m.cx, m.cz, m.voxels);
+      }),
       s.on("voxel", (m) => {
+        if (!this.#columns.has(voxelToColumn(m))) return;
         if (m.action === "place") this.#world.set(m);
         else this.#world.remove(m);
       }),
@@ -142,15 +162,27 @@ export class Game {
       this.state.set({ target: { voxel: target, lonLat: voxelToLonLat(target) } });
     }
 
-    const { remaining } = this.#meshes.update();
+    this.#meshes.update();
     this.#engine.setPickTargets(this.#meshes.meshes);
 
     // Re-aim the ghost every frame: the world under the cursor may have changed.
     this.#ghost.show(this.#hover ? this.#pick(this.#hover.x, this.#hover.y) : null, this.state.get().mode, this.state.get().color);
 
-    const stats = this.state.get().stats;
-    if (stats.chunks !== this.#meshes.count || stats.pending !== remaining || stats.columns !== this.#columns.loadedCount) {
-      this.state.set({ stats: { chunks: this.#meshes.count, pending: remaining, columns: this.#columns.loadedCount } });
+    this.#updateStats();
+  }
+
+  #updateStats() {
+    const now = performance.now();
+    this.#fps.frames++;
+    let fps = this.state.get().stats.fps;
+    if (now - this.#fps.since >= 500) {
+      fps = Math.round((this.#fps.frames * 1000) / (now - this.#fps.since));
+      this.#fps = { frames: 0, since: now };
+    }
+    const next = { chunks: this.#meshes.count, pending: this.#meshes.backlog, columns: this.#columns.loadedCount, fps };
+    const prev = this.state.get().stats;
+    if (Object.keys(next).some((k) => next[k as keyof typeof next] !== prev[k as keyof typeof prev])) {
+      this.state.set({ stats: next });
     }
   }
 
