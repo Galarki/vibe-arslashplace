@@ -134,7 +134,7 @@ so you can review, try it, and merge before the next one starts.
 | 6 | ✅ Done | `feature/presence` | Player avatars + name labels, throttled pose sync, nearby-only | See other players move in real time |
 | 7 | ✅ Done | `feature/map` | `/map` (or side panel) with OpenLayers: OSM base, voxel overlay (worker-rasterised tiles), player markers, click-to-teleport, "go to my location" | Map and 3D world show the same place |
 | 8 | ✅ Done | `feature/ar` | WebXR AR session: GPS + compass anchoring, hit-test reticle, place/delete in AR, dom-overlay HUD, non-AR fallback | Place a voxel in AR on the S26 and see it appear in the browser |
-| 9 | | `feature/pwa` | Manifest, icons, service worker (app-shell cache, offline page), install prompt | Lighthouse PWA checks pass; installable on Android |
+| 9 | ✅ Done | `feature/pwa` | Manifest, icons, service worker (app-shell cache, offline page), install prompt | Chrome reports no installability errors (Lighthouse dropped its PWA audits in v12); offline page works; installable on Android |
 | 10 | | `feature/hardening` | Cooldown, rate limiting, input validation, reconnect + resync, error/offline UI | Abuse cases rejected cleanly |
 | 11 | | `feature/deploy-docs` | Production build script, pm2/Docker, Caddy config, README (setup + usage) | Running on the VPS over HTTPS |
 
