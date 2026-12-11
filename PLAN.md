@@ -132,8 +132,8 @@ so you can review, try it, and merge before the next one starts.
 | 4 | ✅ Done | `feature/3d-world` | Three.js scene in a client component, fly/orbit controls, chunk renderer (main thread first), ghost cube, place/delete, palette HUD | Playable single-player-feel world backed by the server |
 | 5 | ✅ Done | `feature/chunk-streaming` | Mesher Web Worker, view-distance subscribe/unload, floating origin | Smooth FPS while flying across many chunks |
 | 6 | ✅ Done | `feature/presence` | Player avatars + name labels, throttled pose sync, nearby-only | See other players move in real time |
-| 7 | | `feature/map` | `/map` (or side panel) with OpenLayers: OSM base, voxel overlay (worker-rasterised tiles), player markers, click-to-teleport, "go to my location" | Map and 3D world show the same place |
-| 8 | | `feature/ar` | WebXR AR session: GPS + compass anchoring, hit-test reticle, place/delete in AR, dom-overlay HUD, non-AR fallback | Place a voxel in AR on the S26 and see it appear in the browser |
+| 7 | ✅ Done | `feature/map` | `/map` (or side panel) with OpenLayers: OSM base, voxel overlay (worker-rasterised tiles), player markers, click-to-teleport, "go to my location" | Map and 3D world show the same place |
+| 8 | ✅ Done | `feature/ar` | WebXR AR session: GPS + compass anchoring, hit-test reticle, place/delete in AR, dom-overlay HUD, non-AR fallback | Place a voxel in AR on the S26 and see it appear in the browser |
 | 9 | | `feature/pwa` | Manifest, icons, service worker (app-shell cache, offline page), install prompt | Lighthouse PWA checks pass; installable on Android |
 | 10 | | `feature/hardening` | Cooldown, rate limiting, input validation, reconnect + resync, error/offline UI | Abuse cases rejected cleanly |
 | 11 | | `feature/deploy-docs` | Production build script, pm2/Docker, Caddy config, README (setup + usage) | Running on the VPS over HTTPS |
@@ -148,6 +148,10 @@ the phone counts as secure). Alternatives: a Cloudflare tunnel, or deploying to 
 - **AR alignment is approximate.** Phone GPS is accurate to ~3–10 m and compass heading drifts, so
   geo-anchored voxels will be roughly in place, not centimetre-accurate. Phase 8 starts with "anchor the
   world at my GPS position + heading" and can add a manual nudge/rotate calibration.
+- **AR floor detection depends on ARCore.** The floor height is measured from hit-test planes (the lowest
+  flat surface seen repeatedly, at least 0.8 m below the phone, so table tops don't count) and aiming uses a
+  virtual floor plane at that height. In poor light or on plain floors scanning can take longer; the HUD
+  says so, and "Floor" re-scans.
 - **Mercator voxel size varies with latitude** (see §2). This is acceptable for a global canvas.
 - **SQLite = single server process.** That's fine for this scale. Drizzle keeps the door to Postgres open.
 
