@@ -49,6 +49,10 @@ export interface GameState {
   stats: { chunks: number; columns: number; pending: number; fps: number };
   /** Other players currently in view. */
   players: number;
+  /** When (this device's clock, ms) the next edit is allowed, or null: no cooldown. */
+  cooldownEndsAt: number | null;
+  /** Whether the device thinks it has a network connection (navigator.onLine). */
+  online: boolean;
   ar: ARState;
 }
 
@@ -112,6 +116,8 @@ export class Game {
       error: null,
       stats: { chunks: 0, columns: 0, pending: 0, fps: 0 },
       players: 0,
+      cooldownEndsAt: null,
+      online: typeof navigator === "undefined" ? true : navigator.onLine,
       ar: { supported: false, active: false, message: null, accuracy: null, heading: null },
     });
 
@@ -131,6 +137,7 @@ export class Game {
 
     this.#socket = new GameSocket({ url: socketUrl });
     this.#listen();
+    this.#watchNetwork();
     this.#bindInput();
     this.#socket.connect();
 
@@ -268,12 +275,36 @@ export class Game {
         if (m.action === "place") this.#world.set(m);
         else this.#world.remove(m);
       }),
+      // The server says how long to wait (a duration, so our clock doesn't matter).
+      s.on("cooldown", (m) => this.state.set({ cooldownEndsAt: Date.now() + m.ms })),
       s.on("error", (m) => {
-        // "occupied"/"empty" just mean someone was faster; not worth a toast.
-        if (m.code === "occupied" || m.code === "empty") return;
+        // "occupied"/"empty" just mean someone was faster, and the HUD already
+        // counts down a cooldown: neither is worth a toast.
+        if (m.code === "occupied" || m.code === "empty" || m.code === "cooldown") return;
         this.state.set({ error: { message: m.message, at: Date.now() } });
       }),
     );
+  }
+
+  /**
+   * Follows the device's own idea of being online, for the HUD's offline
+   * banner. Coming back online starts a fresh connection at once: the old one
+   * may have lost messages without noticing, and the socket's next automatic
+   * retry can be up to 10 s away.
+   */
+  #watchNetwork() {
+    if (typeof window === "undefined") return;
+    const onOnline = () => {
+      this.state.set({ online: true });
+      this.#socket.reconnectNow();
+    };
+    const onOffline = () => this.state.set({ online: false });
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    this.#cleanup.push(() => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    });
   }
 
   // --- Per frame --------------------------------------------------------------------
@@ -385,6 +416,9 @@ export class Game {
   /** Places or deletes at `target`, depending on the mode. */
   #edit(target: VoxelPos) {
     if (this.state.get().status !== "ready") return;
+    // Still cooling down: the server would refuse it, and the HUD shows the countdown.
+    const { cooldownEndsAt } = this.state.get();
+    if (cooldownEndsAt !== null && Date.now() < cooldownEndsAt) return;
     const { mode, color } = this.state.get();
     if (mode === "place") this.#socket.place(target, color);
     else this.#socket.delete(target);
