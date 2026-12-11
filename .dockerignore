@@ -1,0 +1,31 @@
+# Installed and built inside the image, never copied from the host.
+node_modules
+.next
+out
+build
+coverage
+*.tsbuildinfo
+next-env.d.ts
+
+# Local data and secrets.
+data
+*.db
+*.db-*
+*.sqlite*
+.env
+.env.*
+!.env.example
+
+# Tooling, version control and docs that the image doesn't need.
+.git
+.gitignore
+.claude
+.idea
+.vscode
+.DS_Store
+npm-debug.log*
+Dockerfile
+.dockerignore
+docker-compose.yml
+deploy
+*.md

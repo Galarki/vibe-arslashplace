@@ -105,17 +105,20 @@ All messages are JSON to start, validated with zod. Binary chunk snapshots can b
 
 ```
 server.ts                 custom Next + ws server
-server/                   ws handlers, rooms/subscriptions, db access, cooldown
-  db/schema.ts            drizzle schema + migrations/
+server/                   config, auth/ (tokens), db/ (drizzle schema, client, migrations/),
+                          realtime/ (ws transport, GameServer, rooms, presence, limits), stores/
 shared/                   code used by both client and server (no DOM, no Node APIs)
-  coords.ts chunks.ts palette.ts protocol.ts
-app/                      Next routes: / (play), /map, layout, manifest.ts
-components/               React UI: HUD, palette, username dialog, mode toggle, minimap
+  coords.ts chunks.ts palette.ts protocol.ts world.ts
+app/                      Next routes: / (play), /map, /offline, layout, manifest.ts
+components/               React UI: GameView, Hud, MapView, ServiceWorker
 engine/                   Three.js engine (ported/re-architected from original)
-  World.ts ChunkRenderer.ts Ghost.ts Controls.ts PlayerAvatars.ts xr/ARSession.ts
+  Engine.ts Game.ts Ghost.ts PlayerAvatars.ts picking.ts origin.ts world/ xr/
 workers/                  mesher.worker.ts, minimap.worker.ts
-lib/socket.ts             reconnecting typed WebSocket client
+lib/                      socket.ts (reconnecting typed WebSocket client), store.ts, pwa.ts, map/
 public/sw.js, icons/
+scripts/                  generate-icons.mjs
+deploy/                   Caddyfile, Caddyfile.pm2
+Dockerfile, docker-compose.yml, ecosystem.config.cjs
 ```
 
 ---
@@ -138,7 +141,7 @@ so you can review, try it, and merge before the next one starts.
 | 8 | ✅ Done | `feature/ar` | WebXR AR session: GPS + compass anchoring, hit-test reticle, place/delete in AR, dom-overlay HUD, non-AR fallback | Place a voxel in AR on the S26 and see it appear in the browser |
 | 9 | ✅ Done | `feature/pwa` | Manifest, icons, service worker (app-shell cache, offline page), install prompt | Chrome reports no installability errors (Lighthouse dropped its PWA audits in v12); offline page works; installable on Android |
 | 10 | ✅ Done | `feature/hardening` | Cooldown, rate limiting, input validation, reconnect + resync, error/offline UI | Abuse cases rejected cleanly |
-| 11 | | `feature/deploy-docs` | Production build script, pm2/Docker, Caddy config, README (setup + usage) | Running on the VPS over HTTPS |
+| 11 | ✅ Built (VPS run pending) | `feature/deploy-docs` | Production build script, pm2/Docker, Caddy config, README (setup + usage) | Running on the VPS over HTTPS. Docker/Caddy/pm2 files and README done; the image's runtime file set was tested locally, the real VPS deploy is the owner's step |
 
 ### Testing on the phone during development
 WebXR needs a secure context. Easiest: **USB + `chrome://inspect` port forwarding** (`localhost:3000` on

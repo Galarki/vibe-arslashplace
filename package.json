@@ -11,7 +11,9 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
-    "db:studio": "drizzle-kit studio"
+    "db:studio": "drizzle-kit studio",
+    "docker:up": "docker compose up -d --build",
+    "docker:logs": "docker compose logs -f"
   },
   "dependencies": {
     "better-sqlite3": "^13.2.0",
