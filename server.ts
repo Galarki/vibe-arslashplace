@@ -11,7 +11,7 @@
  */
 import { createServer } from "node:http";
 import next from "next";
-import { loadConfig } from "./server/config";
+import { DEFAULT_HOST, loadConfig } from "./server/config";
 import { openDatabase } from "./server/db/client";
 import { GameServer } from "./server/realtime/GameServer";
 import { createRealtime } from "./server/realtime/websocket";
@@ -23,7 +23,7 @@ const log = (message: string) => console.log(`[ws] ${message}`);
 
 async function main() {
   // Next loads .env* files during prepare(), so read our config after it.
-  const preliminary = { port: Number(process.env.PORT) || 3000, hostname: process.env.HOST || "localhost" };
+  const preliminary = { port: Number(process.env.PORT) || 3000, hostname: process.env.HOST || DEFAULT_HOST };
   const app = next({ dev, ...preliminary });
   const handle = app.getRequestHandler();
   await app.prepare();
