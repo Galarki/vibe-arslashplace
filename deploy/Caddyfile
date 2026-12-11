@@ -1,0 +1,24 @@
+# Caddy in Docker Compose: proxies to the "app" container.
+# Caddy obtains and renews the HTTPS certificate for this domain by itself.
+{$DOMAIN} {
+	# Compress text responses (HTML, JS, JSON).
+	encode zstd gzip
+
+	header {
+		# Browsers use HTTPS only for this site for a year.
+		Strict-Transport-Security "max-age=31536000"
+		# Don't guess content types.
+		X-Content-Type-Options "nosniff"
+		# Send only the origin to other sites (e.g. OpenStreetMap tile requests).
+		Referrer-Policy "strict-origin-when-cross-origin"
+		# The site can't be embedded in frames.
+		X-Frame-Options "DENY"
+		# Deliberately no Permissions-Policy or Content-Security-Policy: the app
+		# needs the camera, WebXR, geolocation and tiles from
+		# tile.openstreetmap.org, and a wrong policy would break AR or the map.
+	}
+
+	# Includes the WebSocket on /ws (upgrades are proxied automatically) and
+	# adds X-Forwarded-For, which the app reads because TRUST_PROXY=1.
+	reverse_proxy app:3000
+}

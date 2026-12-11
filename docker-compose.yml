@@ -1,0 +1,45 @@
+# App plus Caddy (automatic HTTPS). Start with: docker compose up -d --build
+services:
+  app:
+    build: .
+    # Come back after a crash or a reboot of the VPS.
+    restart: unless-stopped
+    # Tiny init process: reaps zombies and passes SIGTERM on.
+    init: true
+    # PLACE_COOLDOWN_MS and the other limits come from .env (see .env.example).
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+      DATABASE_PATH: /app/data/arslashplace.db
+      # Caddy sets X-Forwarded-For, so the per-address limits see the visitor.
+      TRUST_PROXY: "1"
+    volumes:
+      - app-data:/app/data
+    # No "ports": the app is reachable only from Caddy, over the compose network.
+    # If it were published, TRUST_PROXY=1 would let anyone fake their address.
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp" # HTTP/3
+    environment:
+      # Your domain, e.g. place.example.com. Set it in .env.
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificates and Caddy's state: keep them across restarts, or Let's
+      # Encrypt rate limits will bite after a few redeploys.
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  app-data:
+  caddy-data:
+  caddy-config:
