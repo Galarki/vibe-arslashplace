@@ -117,7 +117,7 @@ AR, geolocation and the service worker require HTTPS. Caddy obtains and renews c
 1. Create a DNS A (and AAAA) record for your domain pointing at the VPS, and open ports 80 and 443 (443 on UDP too, for HTTP/3).
 2. On the VPS, clone the repository and configure it:
    ```bash
-   git clone <repo-url> arslashplace && cd arslashplace
+   git clone https://github.com/Galarki/vibe-arslashplace.git arslashplace && cd arslashplace
    cp .env.example .env
    ```
    Edit `.env`: set `DOMAIN=place.example.com`, and optionally `PLACE_COOLDOWN_MS` and the other limits.
