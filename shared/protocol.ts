@@ -134,7 +134,7 @@ export type ErrorCode =
   | "not_authenticated" // sent something before a successful hello
   | "username_taken"
   | "invalid_token"
-  | "cooldown" // placing too fast
+  | "cooldown" // editing again before the cooldown is over
   | "occupied" // place on a filled voxel
   | "empty" // delete on an empty voxel
   | "rate_limited"; // too many messages
@@ -147,8 +147,11 @@ export type ServerMessage =
   | { type: "column"; cx: number; cz: number; voxels: VoxelData[] }
   | ({ type: "voxel"; action: "place"; by: string } & VoxelData)
   | { type: "voxel"; action: "delete"; x: number; y: number; z: number; by: string }
-  /** When the user may place again (epoch ms). */
-  | { type: "cooldown"; until: number }
+  /**
+   * How long until this user may place or delete again, in ms. A duration,
+   * not a time of day, so a phone with a wrong clock still counts down right.
+   */
+  | { type: "cooldown"; ms: number }
   /**
    * Another player came into view (their camera is in a column you're
    * subscribed to). `id` identifies the connection, not the user: the same
