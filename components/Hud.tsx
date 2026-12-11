@@ -6,6 +6,7 @@ import { USERNAME_MAX, USERNAME_MIN, USERNAME_PATTERN } from "@/shared/protocol"
 import type { ARState, Game } from "@/engine/Game";
 import { useStore } from "@/lib/store";
 import { mapUrl } from "@/lib/map/links";
+import { install, installState } from "@/lib/pwa";
 
 const surface = "rounded-xl bg-zinc-900/75 text-zinc-50 shadow-lg backdrop-blur";
 const panel = `pointer-events-auto ${surface}`;
@@ -26,6 +27,7 @@ const STATUS_LABEL: Record<string, string> = {
 
 export default function Hud({ game }: { game: Game }) {
   const state = useStore(game.state);
+  const { canInstall } = useStore(installState);
   const { status, username, mode, color, target, error, stats, players, ar } = state;
   // In AR this element is shown on top of the camera image (WebXR DOM overlay).
   const rootRef = useRef<HTMLDivElement>(null);
@@ -72,6 +74,12 @@ export default function Hud({ game }: { game: Game }) {
               <a href={mapUrl(target.lonLat)} className={`${panel} px-3 py-2 font-semibold`}>
                 Map
               </a>
+              {canInstall && (
+                // Only shown when Chrome says the app can be installed (see lib/pwa.ts).
+                <button onClick={() => void install()} className={`${panel} px-3 py-2 font-semibold`}>
+                  Install
+                </button>
+              )}
             </div>
           )}
           {ar.supported && !ar.active && (
