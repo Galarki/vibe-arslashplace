@@ -141,7 +141,7 @@ so you can review, try it, and merge before the next one starts.
 | 8 | ✅ Done | `feature/ar` | WebXR AR session: GPS + compass anchoring, hit-test reticle, place/delete in AR, dom-overlay HUD, non-AR fallback | Place a voxel in AR on the S26 and see it appear in the browser |
 | 9 | ✅ Done | `feature/pwa` | Manifest, icons, service worker (app-shell cache, offline page), install prompt | Chrome reports no installability errors (Lighthouse dropped its PWA audits in v12); offline page works; installable on Android |
 | 10 | ✅ Done | `feature/hardening` | Cooldown, rate limiting, input validation, reconnect + resync, error/offline UI | Abuse cases rejected cleanly |
-| 11 | | `feature/deploy-docs` | Production build script, pm2/Docker, Caddy config, README (setup + usage) | Running on the VPS over HTTPS |
+| 11 | ✅ Built (VPS run pending) | `feature/deploy-docs` | Production build script, pm2/Docker, Caddy config, README (setup + usage) | Running on the VPS over HTTPS. Docker/Caddy/pm2 files and README done; the image's runtime file set was tested locally, the real VPS deploy is the owner's step |
 
 ### Testing on the phone during development
 WebXR needs a secure context. Easiest: **USB + `chrome://inspect` port forwarding** (`localhost:3000` on
