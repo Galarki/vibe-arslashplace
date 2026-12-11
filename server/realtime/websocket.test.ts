@@ -94,3 +94,66 @@ describe("WebSocket transport", () => {
     expect(await closed).toBe(1003);
   });
 });
+
+describe("connections per address", () => {
+  /** A separate server with a low limit, optionally trusting X-Forwarded-For. */
+  async function limitedServer(trustProxy: boolean) {
+    const game = new GameServer({
+      users: new MemoryUserStore(),
+      world: new MemoryWorldStore(),
+      config: { cooldownMs: 0, maxColumnsPerClient: 64 },
+    });
+    const rt = createRealtime(game, { maxConnectionsPerIp: 3, trustProxy });
+    const srv = createServer();
+    srv.on("upgrade", (req, socket, head) => {
+      if (!rt.handleUpgrade(req, socket, head)) socket.destroy();
+    });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const base = `ws://127.0.0.1:${(srv.address() as AddressInfo).port}${WS_PATH}`;
+    return {
+      /** Resolves "open", or the HTTP status the server refused with. */
+      connect(forwardedFor?: string) {
+        const ws = new WebSocket(base, forwardedFor ? { headers: { "x-forwarded-for": forwardedFor } } : {});
+        sockets.push(ws);
+        return new Promise<string>((resolve) => {
+          ws.once("open", () => resolve("open"));
+          ws.once("unexpected-response", (_req, res) => resolve(String(res.statusCode)));
+          ws.once("error", () => resolve("error"));
+        });
+      },
+      async close() {
+        await rt.close();
+        await new Promise((resolve) => srv.close(resolve));
+      },
+    };
+  }
+
+  it("refuses connections over the limit with HTTP 429, and allows new ones once some close", async () => {
+    const s = await limitedServer(false);
+    const results = [];
+    for (let i = 0; i < 4; i++) results.push(await s.connect());
+    expect(results).toEqual(["open", "open", "open", "429"]);
+
+    sockets.find((w) => w.readyState === WebSocket.OPEN)!.close();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(await s.connect()).toBe("open");
+    await s.close();
+  });
+
+  it("ignores X-Forwarded-For unless the proxy is trusted", async () => {
+    const s = await limitedServer(false);
+    const results = [];
+    for (let i = 0; i < 4; i++) results.push(await s.connect(`198.51.100.${i}`)); // fake, all from 127.0.0.1
+    expect(results.at(-1)).toBe("429");
+    await s.close();
+  });
+
+  it("counts each forwarded address separately behind a trusted proxy", async () => {
+    const s = await limitedServer(true);
+    const results = [];
+    for (let i = 0; i < 6; i++) results.push(await s.connect(`198.51.100.${i % 2}`)); // two visitors, 3 each
+    expect(results).toEqual(["open", "open", "open", "open", "open", "open"]);
+    expect(await s.connect("198.51.100.0")).toBe("429");
+    await s.close();
+  });
+});

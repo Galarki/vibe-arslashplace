@@ -28,7 +28,8 @@ const STATUS_LABEL: Record<string, string> = {
 export default function Hud({ game }: { game: Game }) {
   const state = useStore(game.state);
   const { canInstall } = useStore(installState);
-  const { status, username, mode, color, target, error, stats, players, ar } = state;
+  const { status, username, mode, color, target, error, stats, players, ar, online, cooldownEndsAt } = state;
+  const cooldownLeft = useTimeLeft(cooldownEndsAt);
   // In AR this element is shown on top of the camera image (WebXR DOM overlay).
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -99,8 +100,11 @@ export default function Hud({ game }: { game: Game }) {
         </div>
       </div>
 
+      <ConnectionBanner status={status} online={online} />
+
       {error && (
-        <div className={`${panel} self-center bg-red-600/90 px-4 py-2`} role="alert" {...arUi}>
+        // Not `panel`: its dark background would compete with the red one.
+        <div className="pointer-events-auto self-center rounded-xl bg-red-600/90 px-4 py-2 text-zinc-50 shadow-lg" role="alert" {...arUi}>
           {error.message}
         </div>
       )}
@@ -127,6 +131,11 @@ export default function Hud({ game }: { game: Game }) {
             <button onClick={() => game.rescanFloorAR()} className={button} aria-label="Re-scan floor">
               Floor
             </button>
+          </div>
+        )}
+        {cooldownLeft > 0 && (
+          <div className={`${surface} px-3 py-1 font-mono text-xs`} role="status">
+            Next edit in {(cooldownLeft / 1000).toFixed(1)} s
           </div>
         )}
         <div className={`${panel} flex gap-1 p-1`} role="radiogroup" aria-label="Mode" {...arUi}>
@@ -222,6 +231,55 @@ function UsernameDialog({ onSubmit }: { onSubmit: (name: string) => void }) {
           Start building
         </button>
       </form>
+    </div>
+  );
+}
+
+/** Milliseconds until `endsAt` (Date.now() clock), updated 10 times a second while counting. */
+function useTimeLeft(endsAt: number | null): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (endsAt === null || endsAt <= Date.now()) return;
+    const timer = setInterval(() => {
+      setNow(Date.now());
+      if (Date.now() >= endsAt) clearInterval(timer);
+    }, 100);
+    return () => clearInterval(timer);
+  }, [endsAt]);
+  return endsAt === null ? 0 : Math.max(0, endsAt - now);
+}
+
+/**
+ * Says so when the game can't reach the server: right away when the device
+ * is offline, otherwise after a short delay (a quick reconnect shouldn't
+ * flash a banner). Edits aren't possible meanwhile; the socket keeps retrying.
+ */
+function ConnectionBanner({ status, online }: { status: string; online: boolean }) {
+  const down = status === "connecting" || status === "authenticating" || status === "reconnecting";
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    if (!down) return;
+    const timer = setTimeout(() => setLate(true), 1500);
+    return () => {
+      clearTimeout(timer);
+      setLate(false);
+    };
+  }, [down]);
+
+  if (!online) {
+    return <Banner>You&apos;re offline. The game reconnects when you&apos;re back online.</Banner>;
+  }
+  if (down && late) {
+    return <Banner>{status === "reconnecting" ? "Connection lost. Reconnecting…" : "Connecting to the server…"}</Banner>;
+  }
+  return null;
+}
+
+function Banner({ children }: { children: React.ReactNode }) {
+  return (
+    // Not `surface`: its dark background would compete with the amber one.
+    <div className="self-center rounded-xl bg-amber-400/95 px-4 py-2 text-center font-medium text-zinc-900 shadow-lg" role="status">
+      {children}
     </div>
   );
 }

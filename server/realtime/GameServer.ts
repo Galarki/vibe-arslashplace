@@ -16,16 +16,19 @@ import {
   type ServerMessage,
 } from "@/shared/protocol";
 import type { UserStore, WorldStore } from "../stores/types";
+import { KeyedLimiter, TokenBucket } from "./limits";
 import { Presence } from "./Presence";
 import { Rooms } from "./rooms";
 
 export interface Connection {
   send(data: string): void;
   close(code?: number, reason?: string): void;
+  /** The client's address, for per-address limits (see clientIp.ts). */
+  ip?: string;
 }
 
 export interface GameServerConfig {
-  /** Sent to clients in `welcome`. Enforcement comes in Phase 10. */
+  /** Minimum time between two edits (place or delete) by one user. 0 = off. */
   cooldownMs: number;
   /** Max columns one client may be subscribed to at once. */
   maxColumnsPerClient: number;
@@ -43,6 +46,24 @@ export interface GameServerDeps {
 /** Poses closer together than this are dropped (clients send every POSE_INTERVAL_MS). */
 const MIN_POSE_GAP_MS = POSE_INTERVAL_MS / 2;
 
+/**
+ * Messages per connection: bursts of up to MESSAGE_BURST, on average at most
+ * MESSAGES_PER_SECOND. A normal client sends 10 poses a second plus the odd
+ * subscribe or edit, far below this.
+ */
+const MESSAGE_BURST = 60;
+const MESSAGES_PER_SECOND = 30;
+/** A connection that keeps flooding (this many dropped messages within FLOOD_WINDOW_MS) is closed. */
+const FLOOD_DROPS = 150;
+const FLOOD_WINDOW_MS = 10_000;
+/**
+ * New usernames per address: 20 at once, then one more every 30 s. Generous
+ * on purpose: a school class or a café shares one address behind its router.
+ * Enough to stop a script filling the database, not a group joining together.
+ */
+const CLAIM_BURST = 20;
+const CLAIMS_PER_SECOND = 1 / 30;
+
 /** What the transport layer gets back for each new connection. */
 export interface SessionHandle {
   onMessage(raw: string): Promise<void>;
@@ -53,6 +74,13 @@ class Session {
   user: PublicUser | null = null;
   /** When the last accepted pose arrived. */
   lastPoseAt = -Infinity;
+  /** Message rate limit (see MESSAGE_BURST). */
+  readonly bucket: TokenBucket;
+  /** Dropped messages in the current flood window, and when it started. */
+  drops = 0;
+  dropsSince = 0;
+  /** When we last told this client to slow down (at most once a second). */
+  lastSlowDownAt = -Infinity;
   readonly columns = new Set<string>();
   /** Messages from one client are handled one at a time, in order. */
   queue: Promise<void> = Promise.resolve();
@@ -61,7 +89,10 @@ class Session {
   constructor(
     readonly conn: Connection,
     readonly id: number,
-  ) {}
+    now: number,
+  ) {
+    this.bucket = new TokenBucket(MESSAGE_BURST, MESSAGES_PER_SECOND, now);
+  }
 
   send(message: ServerMessage) {
     this.conn.send(JSON.stringify(message));
@@ -81,6 +112,10 @@ export class GameServer {
   readonly #rooms = new Rooms<Session>();
   readonly #presence = new Presence<Session>(this.#rooms, (to, data) => to.conn.send(data));
   readonly #sessions = new Set<Session>();
+  /** User id -> when (server clock, ms) that user may edit again. */
+  readonly #cooldowns = new Map<number, number>();
+  /** New usernames per client address. */
+  readonly #claims = new KeyedLimiter(CLAIM_BURST, CLAIMS_PER_SECOND);
   #nextSessionId = 1;
 
   constructor({ users, world, config, log = () => {}, now = Date.now }: GameServerDeps) {
@@ -96,11 +131,16 @@ export class GameServer {
   }
 
   connect(conn: Connection): SessionHandle {
-    const session = new Session(conn, this.#nextSessionId++);
+    const session = new Session(conn, this.#nextSessionId++, this.#now());
     this.#sessions.add(session);
 
     return {
       onMessage: (raw) => {
+        // Checked before queueing, so a flood can't pile up work.
+        if (!session.bucket.take(this.#now())) {
+          this.#dropped(session);
+          return session.queue;
+        }
         session.queue = session.queue
           .then(() => this.#handle(session, raw))
           .catch((err) => {
@@ -152,6 +192,10 @@ export class GameServer {
     }
 
     if (msg.username) {
+      // Every attempt counts (taken names too), so nobody can fill the database with accounts.
+      if (!this.#claims.take(session.conn.ip ?? "unknown", this.#now())) {
+        return session.error("rate_limited", "Too many new usernames from your address. Try again in a few minutes.");
+      }
       const claimed = await this.#users.claim(msg.username);
       if (!claimed) return session.error("username_taken", `"${msg.username}" is already taken`);
       session.user = claimed.user;
@@ -188,9 +232,15 @@ export class GameServer {
   }
 
   async #place(session: Session, user: PublicUser, msg: Extract<ClientMessage, { type: "place" }>) {
+    const undo = this.#startCooldown(session, user);
+    if (!undo) return;
     const { x, y, z, color } = msg;
     const result = await this.#world.place({ x, y, z, color }, user.id);
-    if (result === "occupied") return session.error("occupied", "There is already a voxel there");
+    if (result === "occupied") {
+      undo(); // nothing changed, so it doesn't count
+      return session.error("occupied", "There is already a voxel there");
+    }
+    this.#announceCooldown(user);
     this.#broadcastToColumn(session, columnKey(voxelToColumn(msg)), {
       type: "voxel",
       action: "place",
@@ -203,9 +253,15 @@ export class GameServer {
   }
 
   async #delete(session: Session, user: PublicUser, msg: Extract<ClientMessage, { type: "delete" }>) {
+    const undo = this.#startCooldown(session, user);
+    if (!undo) return;
     const { x, y, z } = msg;
     const result = await this.#world.remove({ x, y, z }, user.id);
-    if (result === "empty") return session.error("empty", "There is no voxel there");
+    if (result === "empty") {
+      undo();
+      return session.error("empty", "There is no voxel there");
+    }
+    this.#announceCooldown(user);
     this.#broadcastToColumn(session, columnKey(voxelToColumn(msg)), {
       type: "voxel",
       action: "delete",
@@ -222,6 +278,62 @@ export class GameServer {
     if (now - session.lastPoseAt < MIN_POSE_GAP_MS) return;
     session.lastPoseAt = now;
     this.#presence.move(session, { id: session.id, username: user.username }, msg.pose);
+  }
+
+  // --- Limits -----------------------------------------------------------------
+
+  /**
+   * Edit cooldown, per user (so two tabs share it). Returns null and tells
+   * the client how long to wait if the user is still cooling down. Otherwise
+   * starts the cooldown right away, before the database write, so a second
+   * tab can't slip an edit in meanwhile, and returns a function that undoes
+   * it (for edits that turn out to change nothing).
+   */
+  #startCooldown(session: Session, user: PublicUser): (() => void) | null {
+    const { cooldownMs } = this.#config;
+    if (cooldownMs <= 0) return () => {};
+    const now = this.#now();
+    const previous = this.#cooldowns.get(user.id);
+    if (previous !== undefined && now < previous) {
+      session.send({ type: "cooldown", ms: previous - now });
+      session.error("cooldown", `Wait ${Math.ceil((previous - now) / 1000)} s before the next edit`);
+      return null;
+    }
+    if (this.#cooldowns.size > 1000) {
+      for (const [id, until] of this.#cooldowns) if (until <= now) this.#cooldowns.delete(id);
+    }
+    this.#cooldowns.set(user.id, now + cooldownMs);
+    return () => {
+      if (previous === undefined) this.#cooldowns.delete(user.id);
+      else this.#cooldowns.set(user.id, previous);
+    };
+  }
+
+  /** Tells all of a user's connections that their cooldown (re)started. */
+  #announceCooldown(user: PublicUser) {
+    const until = this.#cooldowns.get(user.id);
+    if (until === undefined) return;
+    const message: ServerMessage = { type: "cooldown", ms: Math.max(0, until - this.#now()) };
+    for (const s of this.#sessions) if (s.user?.id === user.id) s.send(message);
+  }
+
+  /** A message was over the rate limit: say so (now and then), close persistent flooders. */
+  #dropped(session: Session) {
+    const now = this.#now();
+    if (now - session.dropsSince > FLOOD_WINDOW_MS) {
+      session.drops = 0;
+      session.dropsSince = now;
+    }
+    session.drops++;
+    if (session.drops > FLOOD_DROPS) {
+      this.#log(`Closing a flooding connection (${session.user?.username ?? "not logged in"})`);
+      session.conn.close(1008, "Too many messages");
+      return;
+    }
+    if (now - session.lastSlowDownAt >= 1000) {
+      session.lastSlowDownAt = now;
+      session.error("rate_limited", "Too many messages, slow down");
+    }
   }
 
   // --- Helpers ----------------------------------------------------------------

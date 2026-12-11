@@ -30,6 +30,9 @@ export function loadConfig() {
     databasePath: process.env.DATABASE_PATH || "./data/arslashplace.db",
     cooldownMs: int("PLACE_COOLDOWN_MS", 0),
     maxColumnsPerClient: int("MAX_COLUMNS_PER_CLIENT", 1024),
+    maxConnectionsPerIp: int("MAX_CONNECTIONS_PER_IP", 16),
+    // Only behind a reverse proxy that sets X-Forwarded-For (see README, Caddy).
+    trustProxy: process.env.TRUST_PROXY === "1" || process.env.TRUST_PROXY === "true",
   };
 }
 

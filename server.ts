@@ -38,7 +38,10 @@ async function main() {
     config: { cooldownMs: config.cooldownMs, maxColumnsPerClient: config.maxColumnsPerClient },
     log,
   });
-  const realtime = createRealtime(game);
+  const realtime = createRealtime(game, {
+    maxConnectionsPerIp: config.maxConnectionsPerIp,
+    trustProxy: config.trustProxy,
+  });
 
   const server = createServer((req, res) => handle(req, res));
   server.on("upgrade", (req, socket, head) => {

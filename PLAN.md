@@ -81,7 +81,9 @@ voxels       x, y, z (PK), color, user_id → users, placed_at        -- current
 voxel_events id, action ('place'|'delete'), x, y, z, color, user_id, created_at   -- full history ("who placed what")
 ```
 
-The cooldown is enforced server-side per user. `PLACE_COOLDOWN_MS` defaults to `0` (off) and is set in `.env`.
+The cooldown is enforced server-side per user, for placing and deleting. `PLACE_COOLDOWN_MS` defaults to `0` (off) and is set in `.env`.
+Other limits (Phase 10): 60-message bursts / 30 per second per connection (persistent flooders are disconnected),
+16 open connections and 20 new usernames (then one per 30 s) per address. Behind a reverse proxy set `TRUST_PROXY=1`.
 
 ---
 
@@ -91,7 +93,7 @@ Client → server: `hello {token?, username?}`, `subscribe {columns[]}`, `unsubs
 `place {x,y,z,color}`, `delete {x,y,z}`, `pose {position, rotation}` (throttled, only when moved).
 
 Server → client: `welcome {user, token?}`, `error {code, message}`, `chunk {key, voxels}`,
-`voxel {action, x,y,z,color?, by}`, `cooldown {until}`, `player:join {id, username, pose}`, `player:pose {id, pose}`,
+`voxel {action, x,y,z,color?, by}`, `cooldown {ms}`, `player:join {id, username, pose}`, `player:pose {id, pose}`,
 `player:leave {id}` (only for players whose camera is in a column you're subscribed to; `id` is per connection,
 so one user in two tabs is two players).
 
@@ -135,7 +137,7 @@ so you can review, try it, and merge before the next one starts.
 | 7 | ✅ Done | `feature/map` | `/map` (or side panel) with OpenLayers: OSM base, voxel overlay (worker-rasterised tiles), player markers, click-to-teleport, "go to my location" | Map and 3D world show the same place |
 | 8 | ✅ Done | `feature/ar` | WebXR AR session: GPS + compass anchoring, hit-test reticle, place/delete in AR, dom-overlay HUD, non-AR fallback | Place a voxel in AR on the S26 and see it appear in the browser |
 | 9 | ✅ Done | `feature/pwa` | Manifest, icons, service worker (app-shell cache, offline page), install prompt | Chrome reports no installability errors (Lighthouse dropped its PWA audits in v12); offline page works; installable on Android |
-| 10 | | `feature/hardening` | Cooldown, rate limiting, input validation, reconnect + resync, error/offline UI | Abuse cases rejected cleanly |
+| 10 | ✅ Done | `feature/hardening` | Cooldown, rate limiting, input validation, reconnect + resync, error/offline UI | Abuse cases rejected cleanly |
 | 11 | | `feature/deploy-docs` | Production build script, pm2/Docker, Caddy config, README (setup + usage) | Running on the VPS over HTTPS |
 
 ### Testing on the phone during development

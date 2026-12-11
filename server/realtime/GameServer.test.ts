@@ -9,10 +9,11 @@ class FakeClient {
   closed = false;
   handle!: SessionHandle;
 
-  connectTo(server: GameServer) {
+  connectTo(server: GameServer, ip = "203.0.113.1") {
     this.handle = server.connect({
       send: (data) => this.received.push(JSON.parse(data)),
       close: () => (this.closed = true),
+      ip,
     });
     return this;
   }
@@ -264,5 +265,150 @@ describe("presence", () => {
     await c.send({ type: "pose", pose: pose(0, 0) });
     expect(c.last()).toMatchObject({ type: "error", code: "not_authenticated" });
     expect(server.playerCount).toBe(0);
+  });
+});
+
+describe("edit cooldown", () => {
+  /** A server with a 3 s cooldown, using the shared fake clock. */
+  function cooldownServer() {
+    return new GameServer({
+      users: new MemoryUserStore(),
+      world: new MemoryWorldStore(),
+      config: { cooldownMs: 3000, maxColumnsPerClient: 4 },
+      now: () => clock,
+    });
+  }
+  async function login(srv: GameServer, username: string) {
+    const c = new FakeClient().connectTo(srv);
+    await c.send({ type: "hello", username });
+    return c;
+  }
+
+  it("starts after an edit and refuses edits until it is over", async () => {
+    const srv = cooldownServer();
+    const alice = await login(srv, "alice");
+    alice.take();
+    await alice.send({ type: "place", x: 0, y: 0, z: 0, color: 1 });
+    expect(alice.take()).toEqual([
+      { type: "cooldown", ms: 3000 },
+      { type: "voxel", action: "place", x: 0, y: 0, z: 0, color: 1, by: "alice" },
+    ]);
+
+    clock += 1000;
+    await alice.send({ type: "place", x: 1, y: 0, z: 0, color: 1 });
+    expect(alice.take()).toEqual([
+      { type: "cooldown", ms: 2000 },
+      { type: "error", code: "cooldown", message: "Wait 2 s before the next edit" },
+    ]);
+
+    clock += 2000;
+    await alice.send({ type: "delete", x: 0, y: 0, z: 0 }); // deleting counts as an edit too
+    expect(alice.take().map((m) => m.type)).toEqual(["cooldown", "voxel"]);
+  });
+
+  it("is shared by all of a user's connections", async () => {
+    const srv = cooldownServer();
+    const tab1 = new FakeClient().connectTo(srv);
+    await tab1.send({ type: "hello", username: "alice" });
+    const { token } = tab1.last() as Extract<ServerMessage, { type: "welcome" }>;
+    const tab2 = new FakeClient().connectTo(srv);
+    await tab2.send({ type: "hello", token });
+    tab1.take();
+    tab2.take();
+
+    await tab1.send({ type: "place", x: 0, y: 0, z: 0, color: 1 });
+    expect(tab2.take()).toEqual([{ type: "cooldown", ms: 3000 }]); // the other tab is told too
+    await tab2.send({ type: "place", x: 1, y: 0, z: 0, color: 1 });
+    expect(tab2.last()).toMatchObject({ type: "error", code: "cooldown" });
+  });
+
+  it("doesn't count edits that change nothing", async () => {
+    const srv = cooldownServer();
+    const alice = await login(srv, "alice");
+    const bob = await login(srv, "bob");
+    await bob.send({ type: "place", x: 5, y: 0, z: 5, color: 2 });
+    alice.take();
+    await alice.send({ type: "place", x: 5, y: 0, z: 5, color: 1 }); // occupied
+    await alice.send({ type: "delete", x: 9, y: 0, z: 9 }); // empty
+    await alice.send({ type: "place", x: 6, y: 0, z: 5, color: 1 }); // allowed straight away
+    expect(alice.take().map((m) => (m.type === "error" ? m.code : m.type))).toEqual([
+      "occupied",
+      "empty",
+      "cooldown",
+      "voxel",
+    ]);
+  });
+
+  it("can't be dodged by sending two edits at once", async () => {
+    const srv = cooldownServer();
+    const alice = await login(srv, "alice");
+    alice.take();
+    await Promise.all([
+      alice.send({ type: "place", x: 0, y: 0, z: 0, color: 1 }),
+      alice.send({ type: "place", x: 1, y: 0, z: 0, color: 1 }),
+    ]);
+    expect(alice.take().filter((m) => m.type === "voxel")).toHaveLength(1);
+  });
+
+  it("is off with cooldownMs 0: no cooldown messages at all", async () => {
+    const alice = await joined("alice"); // the default server has no cooldown
+    await alice.send({ type: "place", x: 0, y: 0, z: 0, color: 1 });
+    await alice.send({ type: "place", x: 1, y: 0, z: 0, color: 1 });
+    expect(alice.take().map((m) => m.type)).toEqual(["voxel", "voxel"]);
+  });
+});
+
+describe("rate limits", () => {
+  it("drops messages over the limit and says so at most once a second", async () => {
+    const alice = await joined("alice");
+    const sends = [];
+    for (let i = 0; i < 100; i++) sends.push(alice.send({ type: "unsubscribe", columns: [{ cx: i, cz: 0 }] }));
+    await Promise.all(sends);
+    const errors = alice.take().filter((m) => m.type === "error");
+    expect(errors).toEqual([{ type: "error", code: "rate_limited", message: "Too many messages, slow down" }]);
+    expect(alice.closed).toBe(false);
+
+    clock += 1000; // refilled 30 tokens, and a second has passed
+    await alice.send({ type: "subscribe", columns: [{ cx: 0, cz: 0 }] });
+    expect(alice.take()).toMatchObject([{ type: "column" }]);
+  });
+
+  it("closes a connection that keeps flooding", async () => {
+    const alice = await joined("alice");
+    const sends = [];
+    for (let i = 0; i < 300; i++) sends.push(alice.send({ type: "unsubscribe", columns: [{ cx: 0, cz: 0 }] }));
+    await Promise.all(sends);
+    expect(alice.closed).toBe(true);
+  });
+
+  it("refuses more than 20 new usernames from one address, other addresses unaffected", async () => {
+    const results: string[] = [];
+    for (let i = 0; i < 21; i++) {
+      const c = new FakeClient().connectTo(server, "198.51.100.5");
+      await c.send({ type: "hello", username: `spam${i}` });
+      results.push(c.last()!.type === "error" ? (c.last() as { code: string }).code : c.last()!.type);
+    }
+    expect(results.filter((r) => r === "welcome")).toHaveLength(20);
+    expect(results.at(-1)).toBe("rate_limited");
+
+    const other = new FakeClient().connectTo(server, "198.51.100.6");
+    await other.send({ type: "hello", username: "legit" });
+    expect(other.last()).toMatchObject({ type: "welcome" });
+
+    clock += 30_000; // one more claim every 30 s
+    const later = new FakeClient().connectTo(server, "198.51.100.5");
+    await later.send({ type: "hello", username: "spam21" });
+    expect(later.last()).toMatchObject({ type: "welcome" });
+  });
+
+  it("doesn't limit logging in with a token", async () => {
+    const first = new FakeClient().connectTo(server, "198.51.100.7");
+    await first.send({ type: "hello", username: "alice" });
+    const { token } = first.last() as Extract<ServerMessage, { type: "welcome" }>;
+    for (let i = 0; i < 10; i++) {
+      const c = new FakeClient().connectTo(server, "198.51.100.7");
+      await c.send({ type: "hello", token });
+      expect(c.last()).toMatchObject({ type: "welcome" });
+    }
   });
 });
