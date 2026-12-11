@@ -53,9 +53,18 @@ export async function install(): Promise<"accepted" | "dismissed" | "unavailable
 /**
  * Registers the service worker (public/sw.js). Production builds only: in
  * development it would cache files that change on every save.
+ *
+ * In development it also removes a worker left behind by an earlier
+ * production run on the same address (e.g. `npm start`, then `npm run dev`
+ * on port 3000): workers stay registered per address, and it would keep
+ * serving cached build files that dev mode changes under the same names.
  */
 export function registerServiceWorker() {
-  if (process.env.NODE_ENV !== "production" || !("serviceWorker" in navigator)) return;
+  if (!("serviceWorker" in navigator)) return;
+  if (process.env.NODE_ENV !== "production") {
+    navigator.serviceWorker.getRegistrations().then((all) => all.forEach((r) => r.unregister()));
+    return;
+  }
   // updateViaCache "none": always check sw.js itself for updates, never a cached copy.
   navigator.serviceWorker.register("/sw.js", { scope: "/", updateViaCache: "none" }).catch((err) => {
     console.error("Service worker registration failed", err);

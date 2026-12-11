@@ -64,11 +64,16 @@ describe("install prompt", () => {
 });
 
 describe("registerServiceWorker", () => {
-  it("does nothing outside production builds", () => {
+  it("doesn't register outside production builds, and removes a leftover worker", async () => {
     const register = vi.fn(async () => ({}));
-    vi.stubGlobal("navigator", { serviceWorker: { register } });
+    const unregister = vi.fn(async () => true);
+    const getRegistrations = vi.fn(async () => [{ unregister }]);
+    vi.stubGlobal("navigator", { serviceWorker: { register, getRegistrations } });
     pwa.registerServiceWorker(); // tests run with NODE_ENV=test
+    await Promise.resolve();
+    await Promise.resolve();
     expect(register).not.toHaveBeenCalled();
+    expect(unregister).toHaveBeenCalledOnce();
   });
 
   it("registers /sw.js for the whole site in production", () => {
