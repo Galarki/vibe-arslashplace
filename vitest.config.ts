@@ -8,7 +8,9 @@ export default defineConfig({
   },
   test: {
     include: ["**/*.test.ts"],
-    exclude: ["node_modules/**", ".next/**"],
+    // .claude/ holds tool worktrees (full copies of the repo, with their own
+    // node_modules): their tests aren't ours to run.
+    exclude: ["**/node_modules/**", ".next/**", ".claude/**"],
     environment: "node",
   },
 });
