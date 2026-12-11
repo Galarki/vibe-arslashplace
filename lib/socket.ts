@@ -128,6 +128,25 @@ export class GameSocket {
     }
   }
 
+  /**
+   * Starts a fresh connection right away, replacing the current one if there
+   * is one. For when the device comes back online: a connection that looks
+   * open may still have lost messages while offline, and the next automatic
+   * retry can be seconds away. Logging in again re-subscribes, and the
+   * server's fresh column snapshots replace anything that went stale.
+   */
+  reconnectNow() {
+    if (this.#closedByUser) return;
+    if (this.#retryTimer) clearTimeout(this.#retryTimer);
+    this.#retryTimer = null;
+    const old = this.#ws;
+    this.#ws = null; // its events are ignored from now on
+    if (old?.readyState === WebSocket.CONNECTING) old.addEventListener("open", () => old.close(1000, "Reconnecting"));
+    else old?.close(1000, "Reconnecting");
+    this.#attempt = 0;
+    this.#open();
+  }
+
   /** Forget the stored identity (e.g. to pick another username). */
   forgetIdentity() {
     this.#storage.clear();

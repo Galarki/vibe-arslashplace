@@ -161,4 +161,44 @@ describe("GameSocket", () => {
     expect(await joined).toMatchObject({ type: "player:join", username: "bob", pose });
     expect(errors).toEqual([]); // the early pose didn't cause "not_authenticated"
   });
+
+  it("reconnectNow reconnects at once instead of waiting for the backoff", async () => {
+    const storage = memoryStorage();
+    const socket = new GameSocket({ url, storage, minBackoffMs: 60_000, maxBackoffMs: 60_000 });
+    sockets.push(socket);
+    socket.connect();
+    await waitForStatus(socket, "needs_username");
+    socket.claim("alice");
+    await waitForStatus(socket, "ready");
+
+    const reconnecting = waitForStatus(socket, "reconnecting");
+    await realtime.close(); // the next automatic retry is 30-60 s away
+    realtime = createRealtime(
+      new GameServer({
+        users: new MemoryUserStore(),
+        world: new MemoryWorldStore(),
+        config: { cooldownMs: 0, maxColumnsPerClient: 64 },
+      }),
+    );
+    await reconnecting;
+    const t0 = Date.now();
+    socket.reconnectNow();
+    await waitForStatus(socket, "needs_username"); // new server: connected again
+    expect(Date.now() - t0).toBeLessThan(5000);
+  });
+
+  it("reconnectNow replaces an open connection and fetches fresh column snapshots", async () => {
+    const { socket } = makeSocket();
+    socket.connect();
+    await waitForStatus(socket, "needs_username");
+    socket.claim("alice");
+    await waitForStatus(socket, "ready");
+    socket.subscribe([{ cx: 0, cz: 0 }]);
+    await waitFor(socket, "column");
+
+    const snapshot = waitFor(socket, "column");
+    socket.reconnectNow(); // the old connection looked fine, but may have missed messages
+    expect(await snapshot).toMatchObject({ type: "column", cx: 0, cz: 0 });
+    expect(socket.status).toBe("ready");
+  });
 });
