@@ -105,17 +105,20 @@ All messages are JSON to start, validated with zod. Binary chunk snapshots can b
 
 ```
 server.ts                 custom Next + ws server
-server/                   ws handlers, rooms/subscriptions, db access, cooldown
-  db/schema.ts            drizzle schema + migrations/
+server/                   config, auth/ (tokens), db/ (drizzle schema, client, migrations/),
+                          realtime/ (ws transport, GameServer, rooms, presence, limits), stores/
 shared/                   code used by both client and server (no DOM, no Node APIs)
-  coords.ts chunks.ts palette.ts protocol.ts
-app/                      Next routes: / (play), /map, layout, manifest.ts
-components/               React UI: HUD, palette, username dialog, mode toggle, minimap
+  coords.ts chunks.ts palette.ts protocol.ts world.ts
+app/                      Next routes: / (play), /map, /offline, layout, manifest.ts
+components/               React UI: GameView, Hud, MapView, ServiceWorker
 engine/                   Three.js engine (ported/re-architected from original)
-  World.ts ChunkRenderer.ts Ghost.ts Controls.ts PlayerAvatars.ts xr/ARSession.ts
+  Engine.ts Game.ts Ghost.ts PlayerAvatars.ts picking.ts origin.ts world/ xr/
 workers/                  mesher.worker.ts, minimap.worker.ts
-lib/socket.ts             reconnecting typed WebSocket client
+lib/                      socket.ts (reconnecting typed WebSocket client), store.ts, pwa.ts, map/
 public/sw.js, icons/
+scripts/                  generate-icons.mjs
+deploy/                   Caddyfile, Caddyfile.pm2
+Dockerfile, docker-compose.yml, ecosystem.config.cjs
 ```
 
 ---
