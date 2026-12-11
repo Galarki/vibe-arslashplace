@@ -5,6 +5,7 @@ import { PALETTE } from "@/shared/palette";
 import { USERNAME_MAX, USERNAME_MIN, USERNAME_PATTERN } from "@/shared/protocol";
 import type { Game } from "@/engine/Game";
 import { useStore } from "@/lib/store";
+import { mapUrl } from "@/lib/map/links";
 
 const panel = "pointer-events-auto rounded-xl bg-zinc-900/75 text-zinc-50 shadow-lg backdrop-blur";
 
@@ -47,9 +48,15 @@ export default function Hud({ game }: { game: Game }) {
             </div>
           )}
         </div>
-        <div className={`${panel} hidden px-3 py-2 font-mono text-xs text-zinc-300 sm:block`}>
-          {stats.fps} fps · {stats.columns} columns · {stats.chunks} chunks
-          {stats.pending > 0 && ` · ${stats.pending} queued`}
+        <div className="flex items-start gap-2">
+          <div className={`${panel} hidden px-3 py-2 font-mono text-xs text-zinc-300 sm:block`}>
+            {stats.fps} fps · {stats.columns} columns · {stats.chunks} chunks
+            {stats.pending > 0 && ` · ${stats.pending} queued`}
+          </div>
+          {/* A plain <a>: a full page load, so the map starts fresh at ?at= (see MapView.tsx). */}
+          <a href={mapUrl(target.lonLat)} className={`${panel} px-3 py-2 font-semibold`}>
+            Map
+          </a>
         </div>
       </div>
 
