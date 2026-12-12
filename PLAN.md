@@ -161,6 +161,69 @@ the phone counts as secure). Alternatives: a Cloudflare tunnel, or deploying to 
 - **SQLite = single server process.** That's fine for this scale. Drizzle keeps the door to Postgres open.
 
 ## 8. Nice-to-haves (not scheduled)
-Greedy meshing, binary chunk protocol, undo-last-placement, per-voxel "who placed this" tooltip, a
-changelog RSS feed (as in the original), timelapse replay from `voxel_events`, Postgres + Redis pub/sub
-for multi-instance scaling.
+Most of the original list moved into the roadmap below (greedy meshing, binary protocol, undo, "who placed
+this", timelapse). Still unscheduled: a changelog RSS feed (as in the original), and Postgres + Redis pub/sub
+for running several server instances (only worth it with many simultaneous players; SQLite on one server
+goes a long way).
+
+---
+
+## 9. Roadmap after the first version
+
+Phases 0–11 built the app. These phases turn it into something strangers can safely use and want to come
+back to. Same way of working: one branch per phase, small commits, a stop for review at the end.
+
+**Public launch gate:** phases 12, 14, 15 and 17 must be done before the link is shared widely. Phase 14
+especially: today AR players broadcast their exact real-world position to everyone nearby.
+
+| # | Status | Branch | Goal | Done when |
+|---|---|---|---|---|
+| 12 | | `feature/ci-ops` | **Go live properly.** GitHub Actions (typecheck, lint, tests, Docker build) on every push; deploy to the VPS when `main` changes; VPS hardening (firewall 22/80/443 only, SSH keys only, automatic security updates); nightly off-site SQLite backups (e.g. restic) with a tested restore; uptime check and error reporting (browser + server) | A push to `main` deploys by itself; a backup has been restored on a fresh machine; downtime triggers an alert |
+| 13 | | `feature/e2e-tests` | Move the browser test harness used during development (fake WebXR device, presence, map accuracy, abuse cases, PWA checks) into the repo as Playwright tests, run in CI | CI runs them on every pull request |
+| 14 | | `feature/location-privacy` | **AR location privacy.** Don't share an AR player's exact real-world position by default: opt-in "show me to others", and when shared, coarse (snapped to a larger cell) and slightly delayed. Desktop/map positions are virtual and unaffected | No exact AR position leaves the device without the player's consent |
+| 15 | | `feature/moderation` | Admin role; ban by user and by address; username filter; "undo everything this user did" from `voxel_events`; report button; optional protected real-world zones (e.g. schools) where AR building is off | A griefer can be banned and all their edits rolled back in one action |
+| 16 | | `feature/accounts` | Account recovery and multiple devices: passkeys, optional e-mail magic link, "link another device". Device tokens keep working for players who don't bother | Losing a phone no longer means losing the username |
+| 17 | | `feature/legal` | Privacy page (what's stored and for how long; no tracking cookies), terms of use (incl. rules for building at real places), contact details; linked from the HUD and README | Pages live and linked; the stored data matches what the privacy page says |
+| 18 | | `feature/history` | "Who placed this?" on tap; undo my last edit; timelapse replay of an area from `voxel_events`; pick a sensible default cooldown | Tapping a voxel shows its author; a timelapse of any area plays back |
+| 19 | | `feature/discovery` | Activity heatmap on the map; "jump to where people are building"; share links and screenshots; first-time tutorial; Dutch translation | A new player finds live activity within a minute |
+| 20 | | `feature/support` | Donations and supporter flair, then cosmetic avatar skins (see §10). Needs phase 16 (purchases must survive a lost phone) | Someone can support the project and sees their flair in-game |
+| 21 | | `feature/performance` | Server-side map tiles so voxels show when zoomed out; greedy meshing; binary chunk protocol | The map shows voxels at city zoom; chunk payloads and triangle counts measurably smaller |
+| 22 | | `spike/native` | Research spike: a native wrapper (Capacitor) for iPhone AR (Safari has no WebXR) and for ARCore's Geospatial API (centimetre-level alignment using Street View data) | A written recommendation: go native or not, with effort and app-store implications |
+
+Suggested order: 12 → 13 → 14 → 15 → 17 (launch) → 16 → 18 → 19 → 20, with 21 and 22 whenever they fit.
+
+---
+
+## 10. Monetisation (ideas, not scheduled)
+
+The goal is to cover costs and maybe earn something, without breaking what makes a shared canvas fun:
+**everyone plays by the same rules.**
+
+### Principles
+- **No pay-to-win.** Money never buys a shorter cooldown, extra colours on the shared canvas, bigger edits or
+  protection from deletion. The canvas stays equal for everyone; paid things are cosmetic or are separate spaces.
+- **No loot boxes** (paid random rewards). Belgium bans them and the Netherlands has fined them; not worth the risk.
+- **No ads in the world or in AR.** They earn little and spoil the experience. No crypto/NFTs.
+- **Sell on the web, not in app stores.** Apple and Google take 15–30% of digital goods sold inside apps (and
+  Apple requires its own payment system there). Relevant if phase 22 leads to a native app.
+- **Minors will play** (it started as a school project): purchases need clear prices, no pressure tactics,
+  and parental-friendly rules.
+
+### Options, roughly from easiest to biggest
+| Option | What | Effort | Potential | Fit |
+|---|---|---|---|---|
+| **Donations** | Ko-fi / GitHub Sponsors / Open Collective link, plus a public "server costs covered this month" meter (a VPS is about €5–10/month) | Low | Covers hosting | Excellent: transparent, no pressure |
+| **Supporter flair** | Donors get a badge or coloured name label and a "supporter" marker on the map | Low (needs phase 16) | Small, but motivates donations | Excellent |
+| **Cosmetic skins** | One-time purchases: avatar head shapes, hats, colours, name-label styles, map-marker styles, AR reticle styles. Only how *you* look, never the canvas | Medium | Small to medium | Good |
+| **Supporter subscription** | €2–3/month: all cosmetics, flair, early access to events, a private sandbox world to practise builds | Medium | Steady small income | Good, if the free game stays complete |
+| **Private worlds** | Separate worlds for groups: classes (geography, art, maths in 3D/AR), team days, festivals, weddings; paid per event or per month, with their own admin and moderation. Needs a world id in the data model and per-world admins | Medium–high | **Largest**: organisations pay for tools, players don't have to | Very good: education is a natural fit for this project's origin |
+| **Sponsored events** | Cities, museums, festivals or tourism boards sponsor a season, an AR art trail or a themed palette, clearly labelled as sponsored | High (sales work) | Medium, irregular | Okay, with strict labelling and no ads in the world |
+| **Keepsakes** | Timelapse video of your area, poster prints, 3D-print export (STL) of a build via print-on-demand | Medium | Small, but fun and shareable (free marketing) | Good: builds on phase 18 |
+
+### Practicalities
+- **Payments:** Mollie (Dutch; iDEAL, Bancontact, cards) or Stripe, using hosted checkout plus webhooks, so no card
+  data ever touches our server. Purchases are stored per account (phase 16) and checked server-side.
+- **Business side:** registration with the KvK (Chamber of Commerce) once it's more than incidental income, EU VAT
+  (the OSS scheme for sales to other EU countries), and refund and withdrawal rules in the terms (phase 17).
+- **Suggested path:** donations + supporter flair first (cheap, honest, tests interest), then cosmetics, and
+  explore private worlds for schools/events once the game has proven itself in public.
